@@ -25,7 +25,9 @@
 			"!**/.svelte-kit",
 			"!**/wrangler.jsonc",
 			"!**/.source",
-			"!**/convex/_generated"
+			"!**/convex/_generated",
+			"!apps/web/src/styles/imitungo*.css",
+			"!**/src/migrations"
 		]
 	},
 	"formatter": {
@@ -43,7 +45,7 @@
 			"nursery": {
 				"useSortedClasses": {
 					"level": "warn",
-					"fix": "safe",
+					"fix": "unsafe",
 					"options": {
 						"functions": ["clsx", "cva", "cn"]
 					}
