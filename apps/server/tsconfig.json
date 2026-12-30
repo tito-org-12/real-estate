@@ -5,9 +5,17 @@
 		"outDir": "dist",
 		"baseUrl": ".",
 		"paths": {
-			"@/*": ["api/*"]
+			"@/*": [
+				"api/*"
+			]
 		},
 		"jsx": "react-jsx",
 		"jsxImportSource": "hono/jsx"
-	}
+	},
+	"include": [
+		"api",
+		"scripts",
+		"scripts/*.json",
+		"types"
+	]
 }

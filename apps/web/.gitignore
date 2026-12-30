@@ -58,3 +58,6 @@ dev-dist
 .dev.vars*
 
 .open-next
+
+# MapLibre worker, copied by scripts/copy-map-worker.mjs
+/public/maplibre/

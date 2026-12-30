@@ -1,12 +1,35 @@
+# The API server on Render. The website runs on Vercel and passes /api/auth and /rpc here.
+# Secrets are set in the Render dashboard (sync: false), never in this file.
 services:
   - type: web
-    name: my-better-t-app-server
-    env: node
-    plan: free
-    buildCommand: pnpm install --frozen-lockfile && pnpm run build -F server
+    name: imitungo-api
+    runtime: node
+    # paid: the free plan sleeps, and then the email job stops and the first visitor waits
+    plan: starter
+    region: frankfurt
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm run build -F server
+    # migrations run before the new server starts; a failed migration stops the deploy
+    preDeployCommand: pnpm db:migrate
     startCommand: cd apps/server && pnpm start
-    rootDir: .
-    healthCheckPath: /
+    healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      - key: BETTER_AUTH_URL
+        sync: false
+      - key: SITE_URL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false

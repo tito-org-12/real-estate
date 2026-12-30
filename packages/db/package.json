@@ -19,16 +19,15 @@
 		"db:migrate": "drizzle-kit migrate"
 	},
 	"devDependencies": {
+		"@my-better-t-app/config": "workspace:*",
+		"@types/pg": "^8.23.1",
 		"drizzle-kit": "^0.31.8",
-		"@types/ws": "^8.18.1",
-		"typescript": "catalog:",
-		"@my-better-t-app/config": "workspace:*"
+		"typescript": "catalog:"
 	},
 	"dependencies": {
-		"drizzle-orm": "^0.45.1",
-		"@neondatabase/serverless": "^1.0.2",
-		"ws": "^8.18.3",
 		"dotenv": "catalog:",
+		"drizzle-orm": "^0.45.1",
+		"pg": "^8.23.1",
 		"zod": "catalog:"
 	}
 }

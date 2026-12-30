@@ -1,0 +1,39 @@
+/* Imitungo Market, dark look. Not part of the Claude Design export: the design has only a light look.
+   Only token values change here, so every part keeps its shape and its one job per colour.
+   Checked: text 4.5:1 or more on --paper, --ground and --soft; field lines (--edge) 4.6:1; white on --brand 5.9:1.
+   --link and --alert-text: blue and red text on a dark page. The light look leaves them unset and uses --brand and --alert. */
+.dark {
+	color-scheme: dark;
+	--brand: #3a63ad;
+	--brand2: #2d5190;
+	--tint: #1c2840;
+	--pale: #c9d6ec;
+	--chart: #7f9cd0;
+	--ink: #eef1f5;
+	--ink2: #c5cbd4;
+	--mute: #9ea6b2;
+	--edge: #7d8591;
+	--line2: #3a414c;
+	--line: #2a3039;
+	--soft: #222831;
+	--ground: #0f1217;
+	--paper: #171b22;
+	--good: #6fc08f;
+	--goodbg: #16301f;
+	--wait: #e3b552;
+	--waitbg: #33290f;
+	--alert: #d23a4e;
+	--alertbg: #3a171c;
+	--link: var(--pale);
+	--alert-text: #ff8b99;
+	--water: #1f2c35;
+	--dark: #0b0d11;
+	--scrim: rgba(0, 0, 0, 0.6);
+	--up: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px rgba(0, 0, 0, 0.35);
+	--over: 0 2px 6px rgba(0, 0, 0, 0.45), 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+/* the focus ring is ink; on photos and blue parts the design already makes it white */
+/* the map files have light colours drawn in; turn them dark without changing their lines */
+.dark .m img {
+	filter: invert(0.88) hue-rotate(180deg);
+}
