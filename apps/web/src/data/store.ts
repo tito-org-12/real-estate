@@ -1,35 +1,24 @@
 "use client";
-/* What the website keeps while people use it: sign-in, saved homes, messages, visits, the toast.
-   Not real yet (no saving, no sending). At integration each action calls the API instead. */
+/* What the website keeps while people use it: sign-in, the toast, and the screens not on the API yet
+   (saved searches). Saving homes, messages and visits call the API; their data lives
+   in TanStack Query (hooks.ts), so every page sees the same answer. */
 import { useSyncExternalStore } from "react";
-import { AGENTS } from "./sample/agents";
-import { THREADS, UNREAD } from "./sample/messages";
-import type { AgentAnswer, OwnerForm, OwnerRequest, Thread } from "./types";
+import { client, problem, queryClient } from "@/utils/orpc";
+import { BY_FROM, OWNER_TYPE_FROM } from "./from-api";
+import { apiFilters } from "./from-api";
+import { searchName } from "./searches";
+import type { Filters, OwnerForm } from "./types";
 
 type Toast = { text: string; act?: string; run?: () => void } | null;
 
 type State = {
 	user: boolean;
-	saved: number[];
-	threads: Thread[];
-	unread: string[];
-	/** home id → "Thu 3 Sep at 11:00" */
-	visits: Record<number, string>;
-	/** the owner's request to agents, once sent */
-	ownerSent: OwnerRequest | null;
-	/** saved searches, each the address of the search */
-	searches: string[];
 	toast: Toast;
 };
 
 let state: State = {
-	user: true,
-	saved: [2, 5, 9],
-	threads: THREADS,
-	unread: UNREAD,
-	visits: {},
-	ownerSent: null,
-	searches: [],
+	/** set from the real session by SessionSync (components/providers.tsx) */
+	user: false,
 	toast: null,
 };
 
@@ -54,6 +43,9 @@ export function useStore<T>(pick: (s: State) => T): T {
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 
+/** a new id for something the browser makes (a message, a visit), so sending twice keeps one */
+export const newId = () => crypto.randomUUID();
+
 export const store = {
 	get: () => state,
 	/** the small message at the bottom; with an action it stays longer */
@@ -65,138 +57,130 @@ export const store = {
 	hush: () => set({ toast: null }),
 	signIn: () => set({ user: true }),
 	signOut: () => set({ user: false }),
-	toggleSave(id: number, title: string, seeSaved: () => void) {
-		const before = state.saved;
+
+	/** save or unsave; the heart changes at once and goes back if the server says no */
+	async toggleSave(id: string, title: string, seeSaved: () => void) {
+		const key = ["saved-ids"];
+		const before = queryClient.getQueryData<string[]>(key) ?? [];
 		const on = before.includes(id);
-		set({ saved: on ? before.filter((x) => x !== id) : [...before, id] });
+		const put = (ids: string[]) => queryClient.setQueryData(key, ids);
+		put(on ? before.filter((x) => x !== id) : [id, ...before]);
+		try {
+			if (on) await client.saved.remove({ homeId: id });
+			else await client.saved.add({ homeId: id });
+		} catch (e) {
+			put(before);
+			return store.say(problem(e));
+		}
+		void queryClient.invalidateQueries({ queryKey: ["homes-by-id"] });
 		store.say(
 			`${title}${on ? " removed from saved homes." : " saved."}`,
 			on ? "Undo" : "See saved homes",
 			on
 				? () => {
-						set({ saved: before, toast: null });
+						store.hush();
+						void store.toggleSave(id, title, seeSaved);
 					}
 				: seeSaved,
 		);
 	},
-	read: (id: string) => set({ unread: state.unread.filter((x) => x !== id) }),
-	/** opens (or starts) the thread with an agent, about a home or not */
-	threadWith(name: string, sub: string, prop = ""): string {
-		const old = state.threads.find(
-			(t) => t.name === name && (!prop || t.prop === prop),
-		);
-		if (old) return old.id;
-		const id = `new-${name}-${prop}`;
-		set({
-			threads: [
-				{ id, name, sub, time: "", prop, preview: "No messages yet", msgs: [] },
-				...state.threads,
-			],
-		});
-		return id;
+
+	/** write about a home: the first message starts the conversation (and the owner's enquiry) */
+	async startTalk(homeId: string, body: string) {
+		const r = await client.talk.start({ homeId, id: newId(), body });
+		void queryClient.invalidateQueries({ queryKey: ["talks"] });
+		return r.conversationId;
 	},
-	send(threadId: string, text: string) {
-		const t = text.trim();
-		if (!t) return;
-		set({
-			threads: state.threads.map((x) =>
-				x.id === threadId
-					? {
-							...x,
-							msgs: [...x.msgs, { mine: true, text: t }],
-							preview: t,
-							time: "Now",
-						}
-					: x,
-			),
-		});
+	/** a first message to an agent from their profile; the server reuses a conversation they already have */
+	async startAgentTalk(agentId: string, body: string) {
+		const r = await client.talk.startWithAgent({ agentId, id: newId(), body });
+		void queryClient.invalidateQueries({ queryKey: ["talks"] });
+		return r.conversationId;
 	},
-	bookVisit(homeId: number, when: string, threadId: string, text: string) {
-		store.send(threadId, text);
-		set({ visits: { ...state.visits, [homeId]: when } });
+	async send(conversationId: string, body: string) {
+		const r = await client.talk.send({ conversationId, id: newId(), body });
+		void queryClient.invalidateQueries({ queryKey: ["talks"] });
+		void queryClient.invalidateQueries({ queryKey: ["thread", conversationId] });
+		return r.message;
 	},
-	cancelVisit: (homeId: number) =>
-		set({ visits: { ...state.visits, [homeId]: "" } }),
-	restoreVisits: (visits: State["visits"]) => set({ visits, toast: null }),
-	sendOwnerRequest(o: OwnerForm) {
-		set({
-			ownerSent: {
-				...o,
-				ref: "IM-OR-2050",
-				answers: o.agents.map((name) => ({
-					name,
-					agency: AGENTS.find((a) => a.name === name)?.agency ?? "",
-					status: "Waiting" as AgentAnswer,
-				})),
-			},
-		});
+
+	async requestVisit(homeId: string, startsAt: Date) {
+		const v = await client.visits.request({ id: newId(), homeId, startsAt });
+		void queryClient.invalidateQueries({ queryKey: ["visits"] });
+		void queryClient.invalidateQueries({ queryKey: ["talks"] });
+		return v;
 	},
-	/** an agent answers; an accepted request opens a conversation */
-	ownerReply(name: string, status: AgentAnswer) {
-		const q = state.ownerSent;
-		if (!q) return;
-		const ag = q.answers.find((a) => a.name === name);
-		const id = `req-${name}`;
-		const next: Partial<State> = {
-			ownerSent: {
-				...q,
-				answers: q.answers.map((a) => (a.name === name ? { ...a, status } : a)),
-			},
-		};
-		if (
-			status === "Accepted" &&
-			ag &&
-			!state.threads.some((t) => t.id === id)
-		) {
-			const text = `Hello ${q.name.trim().split(" ")[0]}, I have accepted your request for the ${q.type.toLowerCase()} in ${q.sector}. When can I visit the property?`;
-			next.threads = [
-				{
-					id,
-					name,
-					sub: ag.agency,
-					time: "Now",
-					prop: `${q.type} in ${q.sector}, ${q.district}`,
-					preview: text,
-					msgs: [{ mine: false, text }],
-				},
-				...state.threads,
-			];
-			next.unread = [...state.unread, id];
+	/** cancel, with Undo for a few seconds (the email to the other person waits for it) */
+	async cancelVisit(id: string, text: string) {
+		try {
+			await client.visits.cancel({ id });
+		} catch (e) {
+			return store.say(problem(e));
 		}
-		set(next);
-	},
-	chooseAgent(name: string) {
-		const q = state.ownerSent;
-		if (!q) return;
-		set({
-			ownerSent: {
-				...q,
-				answers: q.answers.map((b) => ({
-					...b,
-					status:
-						b.name === name
-							? "Your agent"
-							: b.status === "Declined"
-								? "Declined"
-								: "Not chosen",
-				})),
-			},
+		void queryClient.invalidateQueries({ queryKey: ["visits"] });
+		store.say(text, "Undo", async () => {
+			store.hush();
+			try {
+				await client.visits.undo({ id });
+			} catch (e) {
+				store.say(problem(e));
+			}
+			void queryClient.invalidateQueries({ queryKey: ["visits"] });
 		});
 	},
-	cancelOwnerRequest: () =>
-		set({
-			ownerSent: null,
-			threads: state.threads.filter((t) => !t.id.startsWith("req-")),
-		}),
-	toggleSearch(key: string) {
-		const on = state.searches.includes(key);
-		set({
-			searches: on
-				? state.searches.filter((x) => x !== key)
-				: [...state.searches, key],
+
+	/* "Ask an agent": the request lives on the API (hooks.ts useOwnerRequest) */
+	async sendOwnerRequest(o: OwnerForm) {
+		const num = (v: string) => Number(v.replace(/\D/g, "")) || 0;
+		const rooms = o.type === "House" || o.type === "Apartment";
+		await client.ownerRequests.send({
+			deal: o.purpose === "Rent it out" ? "rent" : "sale",
+			type: OWNER_TYPE_FROM[o.type],
+			district: o.district,
+			sector: o.sector.trim(),
+			beds: rooms ? num(o.beds) : 0,
+			size: num(o.size),
+			price: num(o.price) || null,
+			upi: o.upi.trim() || null,
+			note: o.note.trim(),
+			contactName: o.name.trim(),
+			contactPhone: o.phone.trim(),
+			contactEmail: o.email.trim(),
+			contactBy: BY_FROM[o.contact],
+			livesAbroad: o.place === "Abroad",
+			agentIds: o.agents,
 		});
-		store.say(
-			on ? "Search removed." : "Search saved. We tell you about new homes.",
-		);
+		void queryClient.invalidateQueries({ queryKey: ["owner-request"] });
+	},
+	async chooseAgent(requestId: string, agentId: string, name: string) {
+		try {
+			await client.ownerRequests.choose({ id: requestId, agentId });
+			store.say(`${name} is your agent. We told them.`);
+		} catch (e) {
+			store.say(problem(e));
+		}
+		void queryClient.invalidateQueries({ queryKey: ["owner-request"] });
+	},
+	async cancelOwnerRequest(requestId: string) {
+		try {
+			await client.ownerRequests.cancel({ id: requestId });
+			void queryClient.invalidateQueries({ queryKey: ["owner-request"] });
+			return true;
+		} catch (e) {
+			store.say(problem(e));
+			return false;
+		}
+	},
+	/** save the search on screen, or delete it when savedId is given */
+	async toggleSearch(f: Filters, savedId?: string) {
+		try {
+			if (savedId) await client.searches.remove({ id: savedId });
+			else await client.searches.save({ name: searchName(f), filters: apiFilters(f), every: "daily" });
+			store.say(savedId ? "Search removed." : "Search saved. We email you new homes each day.");
+		} catch (e) {
+			store.say(problem(e));
+		}
+		void queryClient.invalidateQueries({ queryKey: ["searches"] });
+		void queryClient.invalidateQueries({ queryKey: ["search-matches"] });
 	},
 };

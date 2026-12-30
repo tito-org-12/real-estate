@@ -7,6 +7,7 @@ import {
 	getVersion,
 	type LngLatBoundsLike,
 	Map as MapLibre,
+	Marker,
 	setWorkerUrl,
 } from "maplibre-gl";
 import type { Route } from "next";
@@ -15,7 +16,7 @@ import { useTheme } from "next-themes";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { district, photo, priceText, short } from "@/data/format";
 import { RWANDA } from "@/data/geo";
-import { KIGALI } from "@/data/sample/homes";
+import { KIGALI } from "@/data/places";
 import type { Home } from "@/data/types";
 
 /* the worker is served from public/ (scripts/copy-map-worker.mjs) */
@@ -173,7 +174,7 @@ export function LiveSearchMap({
 	onFail,
 }: {
 	homes: Home[];
-	hot: number;
+	hot: string;
 	small: boolean;
 	onFail: () => void;
 }) {
@@ -182,7 +183,7 @@ export function LiveSearchMap({
 	const list = useRef(homes);
 	list.current = homes;
 	const [, redraw] = useReducer((n: number) => n + 1, 0);
-	const [pin, setPin] = useState(0);
+	const [pin, setPin] = useState("");
 	const { map, ready } = useLiveMap(
 		box,
 		(m) => {
@@ -198,7 +199,7 @@ export function LiveSearchMap({
 	const [seen, setSeen] = useState(key);
 	if (seen !== key) {
 		setSeen(key);
-		setPin(0);
+		setPin("");
 	}
 	// biome-ignore lint/correctness/useExhaustiveDependencies: refit only when the list of homes changes
 	useEffect(() => {
@@ -305,7 +306,7 @@ export function LiveSearchMap({
 						aria-label="Close"
 						onClick={(e) => {
 							e.stopPropagation();
-							setPin(0);
+							setPin("");
 						}}
 					>
 						<X className="ic" size={20} />
@@ -383,6 +384,60 @@ export function LiveSpotMap({
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: a map with zoom buttons; a fieldset is for form fields
 		<div className="m still" role="group" aria-label={`Map of ${home.place}`}>
+			<div ref={box} style={{ position: "absolute", inset: 0 }} />
+			<Zoom map={map} />
+		</div>
+	);
+}
+
+/** "Where is the home?": the owner taps the map or drags the pin. The point stays private:
+    the public sees a point moved 200 to 400 m (packages/api/src/lib/geo.ts) */
+export function LivePinMap({
+	center,
+	value,
+	onChange,
+	onFail,
+}: {
+	center: [number, number];
+	value: [number, number] | null;
+	onChange: (p: [number, number]) => void;
+	onFail: () => void;
+}) {
+	const box = useRef<HTMLDivElement>(null);
+	const pin = useRef<Marker | null>(null);
+	const change = useRef(onChange);
+	change.current = onChange;
+	const place = (m: MapLibre, lat: number, lng: number) => {
+		if (!pin.current) {
+			pin.current = new Marker({ draggable: true }).setLngLat([lng, lat]).addTo(m);
+			pin.current.on("dragend", () => {
+				const p = pin.current?.getLngLat();
+				if (p) change.current([p.lat, p.lng]);
+			});
+		} else pin.current.setLngLat([lng, lat]);
+	};
+	const { map } = useLiveMap(
+		box,
+		(m) => {
+			const [lat, lng] = value ?? center;
+			m.jumpTo({ center: [lng, lat], zoom: value ? 16 : 14 });
+			if (value) place(m, value[0], value[1]);
+			m.on("click", (e) => {
+				place(m, e.lngLat.lat, e.lngLat.lng);
+				change.current([e.lngLat.lat, e.lngLat.lng]);
+			});
+		},
+		onFail,
+		{ interactive: true },
+	);
+	// a new district or sector moves the map there, until a pin is put
+	useEffect(() => {
+		const m = map.current;
+		if (m && !pin.current) m.jumpTo({ center: [center[1], center[0]], zoom: 14 });
+	}, [center, map]);
+	return (
+		// biome-ignore lint/a11y/useSemanticElements: a map with zoom buttons; a fieldset is for form fields
+		<div className="m" role="group" aria-label="Put the pin where the home is">
 			<div ref={box} style={{ position: "absolute", inset: 0 }} />
 			<Zoom map={map} />
 		</div>

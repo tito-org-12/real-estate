@@ -52,6 +52,11 @@ export function HomeCard({
 					priority={priority && i === 0}
 				/>
 				<Heart id={p.id} title={p.title} />
+				{p.promoted && (
+					<span className="k-tag" style={{ position: "absolute", left: 12, top: 12, zIndex: 1 }}>
+						Promoted
+					</span>
+				)}
 				{n > 1 && (
 					<>
 						<button

@@ -4,11 +4,13 @@ import type { Route } from "next";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { publicToDash } from "@/data/dash-data";
 import { dash } from "@/data/dash-store";
 import type { DashHome } from "@/data/dash-types";
 import { photo } from "@/data/format";
-import { IMG } from "@/data/sample/dashboard";
-import { HOMES } from "@/data/sample/homes";
+import { useMatches, useNewHomes, useSearches } from "@/data/hooks";
+import { client } from "@/utils/orpc";
 import { dayName, HREF, type Todo, tagOf, useMine } from "../mine";
 
 export function Overview() {
@@ -17,6 +19,11 @@ export function Overview() {
 	const [all, setAll] = useState(false);
 	const todo = all ? m.todo : m.todo.slice(0, 5);
 	const go = (t: Todo) => (t.href ? router.push(t.href) : t.run?.());
+	// new homes for the person's saved searches; with none saved, the newest homes on the site
+	const hasSearches = !!useSearches().data?.length;
+	const matches = useMatches().data ?? [];
+	const newest = useNewHomes(3).data ?? [];
+	const fresh = hasSearches ? matches.slice(0, 3) : newest;
 	return (
 		<div>
 			<div className="kd-head">
@@ -83,18 +90,15 @@ export function Overview() {
 				)}
 			</div>
 			{!m.isBuyer && m.live.length > 0 && (
-				<Views total={m.views} seed={m.role.length} />
+				<Views />
 			)}
-			{m.isBuyer && (
+			{m.isBuyer && fresh.length > 0 && (
 				<section className="kd-sec">
-					<h2 className="k-h2">New homes that match your searches</h2>
+					<h2 className="k-h2">{hasSearches ? "New for your searches" : "New on Imitungo Market"}</h2>
 					<div className="kd-cards">
-						{[10, 5, 3]
-							.map((i) => m.home(i))
-							.filter((l): l is DashHome => l?.status === "Live")
-							.map((l) => (
-								<DashCard key={l.id} l={l} />
-							))}
+						{fresh.map(publicToDash).map((l) => (
+							<DashCard key={l.id} l={l} />
+						))}
 					</div>
 				</section>
 			)}
@@ -102,37 +106,29 @@ export function Overview() {
 	);
 }
 
+/* a new home goes through the website form, which also puts the pin on the map */
 export function AddHome() {
 	return (
-		<button
-			type="button"
-			className="k-btn"
-			onClick={() => dash.open({ k: "edit", home: { id: 0 } })}
-		>
+		<Link className="k-btn" href="/list-your-home">
 			<Plus className="ic" size={20} />
 			Add a home
-		</button>
+		</Link>
 	);
 }
 
-/* sample views for the last 14 days, as the design makes them; at integration they come from the API */
-const wave = (seed: number, base: number) =>
-	Array.from({ length: 14 }, (_, i) =>
-		Math.max(
-			1,
-			Math.round(
-				base *
-					(0.7 +
-						0.035 * i +
-						0.2 * Math.sin(seed + i * 1.7) +
-						0.1 * Math.cos(seed * 3 + i * 2.6)),
-			),
-		),
-	);
+const shortDay = (ymd: string) =>
+	new Date(`${ymd}T12:00:00+02:00`).toLocaleDateString("en-GB", {
+		timeZone: "Africa/Kigali",
+		day: "numeric",
+		month: "short",
+	});
 
-/* one chart: straight lines between the days, a square point on each day */
-function Views({ total, seed }: { total: number; seed: number }) {
-	const data = wave(seed, Math.max(6, total / 30));
+/* one chart: views of my homes on each of the last 14 days; straight lines, a square point on each day */
+function Views() {
+	const q = useQuery({ queryKey: ["my-views"], queryFn: () => client.myHomes.views() });
+	const days = q.data ?? [];
+	const data = days.map((d) => d.n);
+	if (data.length < 2) return null;
 	const top = Math.ceil(Math.max(...data) / 40) * 40 || 40;
 	const X = (i: number) => 44 + (i * 904) / (data.length - 1);
 	const Y = (v: number) => 172 - (v / top) * 156;
@@ -183,7 +179,7 @@ function Views({ total, seed }: { total: number; seed: number }) {
 				<div className="xs">
 					{[0, 3, 6, 9, 13].map((i) => (
 						<span key={i} style={{ left: `${(X(i) / 9.6).toFixed(1)}%` }}>
-							{i === 13 ? "Today" : `${20 + i} Aug`}
+							{i === 13 ? "Today" : shortDay(days[i]?.day ?? "")}
 						</span>
 					))}
 				</div>
@@ -205,7 +201,7 @@ export function DashCard({
 	const m = useMine();
 	const router = useRouter();
 	const on = m.s.saved.includes(l.id);
-	const href = websiteHref(l.title);
+	const href = `/homes/${l.id}` as Route;
 	return (
 		// biome-ignore lint/a11y/useKeyWithClickEvents: the name inside is the link for keyboards
 		<article className="k-card" onClick={() => router.push(href)}>
@@ -213,7 +209,7 @@ export function DashCard({
 				role="img"
 				aria-label={l.title}
 				className="k-pic"
-				style={{ backgroundImage: `url('${photo(IMG[l.id] ?? "modern")}')` }}
+				style={{ backgroundImage: l.cover ? `url('${photo(l.cover, 800)}')` : undefined }}
 			>
 				{note && <span className="k-tag on">{note}</span>}
 				<button
@@ -255,9 +251,4 @@ export function DashCard({
 	);
 }
 
-/* The sample dashboard and website have different home lists; a home with the same title opens its page.
-   TODO(integration): both read the same homes, then this is /homes/[id]. */
-function websiteHref(title: string): Route {
-	const h = HOMES.find((x) => x.title === title);
-	return (h ? `/homes/${h.id}` : "/search") as Route;
-}
+

@@ -15,9 +15,20 @@ except for the points under "Differences from the design".
 - `src/components/dash/`: the dashboard (`app/dashboard`), Archivo. `mine.ts` decides what each role sees.
   `table.tsx` is the table of the dashboard and of Admin (tabs, search, rows, pager).
 - `src/components/admin/`: Admin for staff (`app/admin`). `nav.ts` holds the pages, their addresses, the menu counts and
-  To do; `CAN` in `src/data/sample/admin.ts` says which pages each staff role (Admin, Home checker, Support, Editor) opens.
-- `src/data/`: types, sample data and the stores. Pages read data only through `hooks.ts`, `store.ts`, `dash-store.ts` and `admin-store.ts`.
-  At integration these call the API (`src/utils/orpc.ts`); search for `TODO(integration)`.
+  To do. Which pages each staff role opens is `CAN` in `packages/api/src/permissions.ts`, which the API also uses;
+  Admin reads it from the API (`staff.team.list`, `me.get`). Page names and help text are in `src/data/admin-pages.ts`.
+  `two-step.tsx` asks staff for an authenticator code when Admin settings turn two-step sign-in on.
+- `src/data/`: types, the stores and the hooks. Every screen reads real data: pages read it only through `hooks.ts`,
+  `dash-data.ts` and `admin-data.ts` (queries) and `store.ts`, `dash-store.ts`, `admin-store.ts` (actions), which call
+  the API (`src/utils/orpc.ts`). `from-api.ts` turns the API's words into the design's. Only the help text and FAQ
+  (`help.ts`) and the map's place names (`map-names.ts`) are written in code. There is no sample data.
+- Admin settings reach the website through `useSite()` (`site.status`, kept 1 minute): closed for repairs
+  (`components/im/closed.tsx`), agents per owner request, hours to answer, whether agents give their ID.
+- Talking to the API: the browser calls this website's own `/rpc` and `/api/auth`, which `next.config.ts` passes to
+  the API server (`SERVER_URL`), so the sign-in cookie belongs to this website. Server code (layouts) reads the
+  person with `getMe()` in `src/lib/session.ts`. Sign-in is `src/lib/auth-client.ts` (code by email).
+- `photo()` in `src/data/format.ts` gives a photo's address: a plain name (the seed's homes, the first guides) is
+  under `public/photos`, anything else is a Cloudinary upload.
 - Icons: `@phosphor-icons/react`, regular weight. No other icon set.
 - Maps: `src/components/site/area-map.tsx` decides which map shows; `live-map.tsx` is the real map (MapLibre, map
   tiles from OpenFreeMap, OpenStreetMap data). The real map downloads only when it is about to show (phone: after
@@ -41,10 +52,9 @@ except for the points under "Differences from the design".
 ## Differences from the design
 
 - Dark mode, asked for by the owner. The design has light only.
-- The dashboard's "Preview as" bar and Admin's "Preview staff role" bar (switching the sample person) show only in
-  development or with `NEXT_PUBLIC_PREVIEW_ROLES=1`.
+- The dashboard's "View as" bar switches only between the roles the person really has (`me.get` roles).
 - Admin: the menu hides pages a role cannot open, and opening one by its address shows "Your role cannot open this page".
-  This is only for the look; at integration the server must check the staff role on every page and action.
+  This is only for the look: the API checks the staff role on every call, and `app/admin/layout.tsx` lets in only staff.
 - A real map (the design draws one). Homes show near their area, never at the door; the home page shows a
   circle about 400 m wide.
 - Admin: Add staff also refuses an email that is already on the staff list.

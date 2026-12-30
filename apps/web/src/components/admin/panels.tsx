@@ -5,16 +5,19 @@ import { UploadSimple } from "@phosphor-icons/react";
 import { useId, useState } from "react";
 import { Mid } from "@/components/dash/panels";
 import { SidePanel } from "@/components/im/side-panel";
-import { admin, up, useAdmin } from "@/data/admin-store";
-import type { AdminView, GuideCat, StaffRole } from "@/data/admin-types";
+import { PAY_WORD, partsOf, useAdminAgents, useAdminHomes, useAdminRequests, useAdminStaff } from "@/data/admin-data";
+import { type AdminAsk, admin, up, useAdmin } from "@/data/admin-store";
+import type { AdminView, GuideCat, Payment, Post, StaffRole } from "@/data/admin-types";
 import { photo } from "@/data/format";
+import { useSite } from "@/data/hooks";
 import {
 	AGENT_CHECKS,
 	HELP,
 	HOME_CHECKS,
-	IMG,
 	PAGES,
-} from "@/data/sample/admin";
+} from "@/data/admin-pages";
+import { uploadGuideCover } from "@/lib/upload";
+import { problem } from "@/utils/orpc";
 import { rwf, tagOf } from "./nav";
 
 export function AdminPanels({ view }: { view: AdminView }) {
@@ -27,11 +30,12 @@ export function AdminPanels({ view }: { view: AdminView }) {
 				<CheckHome key={panel.id} id={panel.id} hidden={hidden} />
 			)}
 			{panel?.k === "agent" && (
-				<CheckAgent key={panel.name} name={panel.name} hidden={hidden} />
+				<CheckAgent key={panel.id} id={panel.id} hidden={hidden} />
 			)}
 			{panel?.k === "req" && <OwnerReq key={panel.ref} at={panel.ref} />}
-			{panel?.k === "post" && <Guide key={panel.post.id} start={panel.post} />}
+			{panel?.k === "post" && <Guide key={panel.post?.id ?? "new"} start={panel.post} />}
 			{panel?.k === "add" && <AddStaff />}
+			{panel?.k === "pay" && <RecordPayment />}
 			{panel?.k === "help" && <Help view={view} />}
 			{ask && <Confirm />}
 		</>
@@ -89,8 +93,8 @@ const priceOf = (h: { price: number; deal: string }) =>
 	rwf(h.price) + (h.deal === "Rent" ? " a month" : "");
 
 /* Check a home: photos, facts, the checks, the land title; approve, send back, hide or show again */
-function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
-	const homes = useAdmin((s) => s.homes);
+function CheckHome({ id, hidden }: { id: string; hidden: boolean }) {
+	const { homes } = useAdminHomes();
 	const H = homes.find((h) => h.id === id);
 	const [ticks, tick] = useTicks();
 	const [shot, setShot] = useState(0);
@@ -99,20 +103,13 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 	const [err, setErr] = useState("");
 	const whyId = useId();
 	if (!H || hidden) return null;
-	const shots =
-		H.type === "Land"
-			? [IMG[H.id], "city", "roofs", "skyline"]
-			: [IMG[H.id], "living", "kitchen", "bathroom"];
-	const setH = (p: Partial<typeof H>, text: string) =>
-		admin.act({ homes: up(homes, "id", H.id, p) }, `${H.title} ${text}`);
-	const checking = H.status === "In review";
+	const shots = H.photos;
+	// a new home, or an edit to a live one waiting for the check
+	const checking = H.status === "In review" || !!H.changeWaiting;
 	const back = () => {
 		if (!sending) return setSending(true);
-		if (!why.trim()) return setErr("Write what needs to change.");
-		setH(
-			{ status: "Needs changes", reason: why.trim() },
-			`was sent back to ${H.by}`,
-		);
+		if (why.trim().length < 5) return setErr("Write what needs to change.");
+		void admin.sendBack(H, why.trim());
 	};
 	return (
 		<SidePanel
@@ -131,9 +128,7 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 							type="button"
 							className="k-btn"
 							disabled={ticks.length < HOME_CHECKS.length}
-							onClick={() =>
-								setH({ status: "Live", reason: undefined }, "is now live")
-							}
+							onClick={() => void admin.approve(H)}
 						>
 							Approve
 						</button>
@@ -145,10 +140,11 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 						onClick={() =>
 							admin.confirm({
 								t: `Hide ${H.title}?`,
-								d: `Buyers will no longer see it. We will tell ${H.by}.`,
+								d: `Buyers will no longer see it. We email ${H.by} what you write here.`,
 								a: "Hide this home",
 								bad: true,
-								yes: () => setH({ status: "Hidden" }, "was hidden"),
+								why: "Why is it hidden?",
+								yes: (why) => void admin.setVisible(H, false, why),
 							})
 						}
 					>
@@ -158,7 +154,7 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 					<button
 						type="button"
 						className="k-btn"
-						onClick={() => setH({ status: "Live" }, "is live again")}
+						onClick={() => void admin.setVisible(H, true)}
 					>
 						Show again
 					</button>
@@ -170,6 +166,11 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 					{H.reason}
 				</div>
 			)}
+			{H.changeWaiting && (
+				<div className="kd-note" style={{ marginBottom: 24 }}>
+					This home is live. The owner sent an edit; approving it puts the edit on the website.
+				</div>
+			)}
 			<div
 				className="k-pic"
 				role="img"
@@ -177,7 +178,7 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 				style={{
 					aspectRatio: "16/9",
 					marginBottom: 8,
-					backgroundImage: `url('${photo(shots[shot] ?? shots[0])}')`,
+					backgroundImage: shots[0] ? `url('${photo(shots[shot] ?? shots[0])}')` : undefined,
 				}}
 			/>
 			<div className="kd-photos">
@@ -191,7 +192,7 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 						onClick={() => setShot(i)}
 						style={{
 							aspectRatio: "4/3",
-							backgroundImage: `url('${photo(n)}')`,
+							backgroundImage: `url('${photo(n, 300)}')`,
 							boxShadow: i === shot ? "0 0 0 3px var(--brand)" : undefined,
 						}}
 					/>
@@ -203,6 +204,8 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 					["Type", `${H.type}, for ${H.deal.toLowerCase()}`],
 					["Price", priceOf(H)],
 					["Listed by", H.by],
+					["Email", H.ownerEmail],
+					["Phone", H.ownerPhone || "Not given"],
 					["Parcel number (UPI)", H.upi || "Not given"],
 					["Sent", H.sent],
 				]}
@@ -226,11 +229,7 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 						className="k-check"
 						checked={!!H.checked}
 						disabled={!H.upi}
-						onChange={() =>
-							admin.set({
-								homes: up(homes, "id", H.id, { checked: !H.checked }),
-							})
-						}
+						onChange={() => void admin.setTitleChecked(H, !H.checked)}
 					/>
 					<span>
 						The parcel number and the owner's name match the land title
@@ -269,15 +268,21 @@ function CheckHome({ id, hidden }: { id: number; hidden: boolean }) {
 	);
 }
 
-/* Check an agent: details, the checks; approve, reject, suspend or let back in */
-function CheckAgent({ name, hidden }: { name: string; hidden: boolean }) {
-	const agents = useAdmin((s) => s.agents);
-	const homes = useAdmin((s) => s.homes);
-	const A = agents.find((a) => a.name === name);
+/* Check an agent: details, the ID, the checks; approve, turn down, pause or let back in */
+function CheckAgent({ id, hidden }: { id: string; hidden: boolean }) {
+	const { agents } = useAdminAgents();
+	const A = agents.find((a) => a.userId === id);
 	const [ticks, tick] = useTicks();
+	const [asking, setAsking] = useState<"reject" | "suspend" | null>(null);
+	const [why, setWhy] = useState("");
+	const [err, setErr] = useState("");
+	const whyId = useId();
 	if (!A || hidden) return null;
-	const setA = (p: Partial<typeof A>, text: string) =>
-		admin.act({ agents: up(agents, "name", A.name, p) }, `${A.name} ${text}`);
+	const sendWhy = () => {
+		if (why.trim().length < 5) return setErr("Write why. The agent reads this.");
+		if (asking) void admin.agentAction(A, asking, why.trim());
+	};
+	const ask = (what: "reject" | "suspend") => (asking === what ? sendWhy() : setAsking(what));
 	return (
 		<SidePanel
 			title={A.name}
@@ -288,121 +293,109 @@ function CheckAgent({ name, hidden }: { name: string; hidden: boolean }) {
 			foot={
 				A.status === "Applied" ? (
 					<>
-						<button
-							type="button"
-							className="k-btn sec"
-							onClick={() =>
-								admin.confirm({
-									t: `Reject ${A.name}?`,
-									d: "They can apply again with new documents.",
-									a: "Reject",
-									bad: true,
-									yes: () =>
-										admin.act(
-											{ agents: agents.filter((a) => a.name !== A.name) },
-											`${A.name}'s application was rejected`,
-										),
-								})
-							}
-						>
-							Reject
+						<button type="button" className="k-btn sec" onClick={() => ask("reject")}>
+							{asking === "reject" ? "Send and turn down" : "Turn down"}
 						</button>
 						<button
 							type="button"
 							className="k-btn"
 							disabled={ticks.length < AGENT_CHECKS.length}
-							onClick={() =>
-								setA(
-									{ status: "Approved", since: "Since today" },
-									"was approved",
-								)
-							}
+							onClick={() => void admin.agentAction(A, "approve")}
 						>
 							Approve agent
 						</button>
 					</>
 				) : A.status === "Approved" ? (
-					<button
-						type="button"
-						className="k-btn sec"
-						onClick={() =>
-							admin.confirm({
-								t: `Suspend ${A.name}?`,
-								d: "Their homes will be hidden and they will not get new owner requests.",
-								a: "Suspend",
-								bad: true,
-								yes: () =>
-									admin.act(
-										{
-											agents: up(agents, "name", A.name, {
-												status: "Suspended",
-											}),
-											homes: homes.map((h) =>
-												h.by === A.name && h.status === "Live"
-													? { ...h, status: "Hidden" }
-													: h,
-											),
-										},
-										`${A.name} was suspended`,
-									),
-							})
-						}
-					>
-						Suspend
+					<button type="button" className="k-btn sec" onClick={() => ask("suspend")}>
+						{asking === "suspend" ? "Send and pause" : "Pause this agent"}
 					</button>
 				) : (
-					<button
-						type="button"
-						className="k-btn"
-						onClick={() =>
-							setA({ status: "Approved" }, "can use Imitungo Market again")
-						}
-					>
+					<button type="button" className="k-btn" onClick={() => void admin.agentAction(A, "restore")}>
 						Let back in
 					</button>
 				)
 			}
 		>
+			{A.reason && (
+				<div className="kd-note bad" style={{ marginBottom: 24 }}>
+					{A.reason}
+				</div>
+			)}
 			<Rows
 				rows={[
 					["Agency", A.agency],
 					["Works in", A.areas],
 					["Phone", A.phone],
 					["Email", A.email],
-					["Homes on Imitungo Market", String(A.homes)],
-					...(A.status === "Applied"
-						? ([["Documents", "National ID, agency letter, profile photo"]] as [
-								string,
-								string,
-							][])
-						: []),
+					["National ID", A.nationalId],
+					["Live homes", String(A.homes)],
 				]}
 			/>
+			<div style={{ marginTop: 16 }}>
+				{A.hasIdPhoto ? (
+					<button type="button" className="k-btn sec sm" onClick={() => void admin.openIdPhoto(A)}>
+						Open the ID photo
+					</button>
+				) : (
+					<span className="k-hint">No ID photo was sent.</span>
+				)}
+				<span className="k-hint" style={{ display: "block" }}>
+					The link works for 10 minutes, and each opening is written in Team activity.
+				</span>
+			</div>
 			{A.status === "Applied" && (
 				<>
 					<h3 className="k-h2 kd-sech">Checks before approval</h3>
 					<Checks list={AGENT_CHECKS} ticks={ticks} tick={tick} />
 				</>
 			)}
+			{asking && (
+				<div style={{ marginTop: 24 }}>
+					<label className="k-label" htmlFor={whyId}>
+						{asking === "reject" ? "Why can we not approve it?" : "Why is the agent paused?"}
+					</label>
+					<textarea
+						id={whyId}
+						className="k-input"
+						rows={3}
+						value={why}
+						placeholder="The agent reads this in an email"
+						aria-invalid={!!err}
+						onChange={(e) => {
+							setWhy(e.target.value);
+							setErr("");
+						}}
+						// biome-ignore lint/a11y/noAutofocus: the field appears because the person asked to write
+						autoFocus
+					/>
+					{err && (
+						<span className="k-err" role="alert">
+							{err}
+						</span>
+					)}
+				</div>
+			)}
 		</SidePanel>
 	);
 }
 
-/* An owner request: what the owner wrote, and up to N agents to send it to */
+/* An owner request: what the owner wrote, the agents asked, and more agents to send it to */
 function OwnerReq({ at }: { at: string }) {
-	const reqs = useAdmin((s) => s.reqs);
-	const agents = useAdmin((s) => s.agents);
-	const maxText = useAdmin((s) => s.settings.maxAgents);
+	const { reqs } = useAdminRequests();
+	const { agents } = useAdminAgents();
 	const R = reqs.find((r) => r.ref === at);
 	const [picks, setPicks] = useState<string[]>([]);
+	// Admin settings: how many agents one request asks at a time
+	const max = useSite().maxAgents;
 	if (!R) return null;
-	const max = Number(maxText) || 3;
-	const can = R.status === "No agent" || R.status === "No reply";
-	const district = R.home.split(", ")[1] ?? "";
-	const near = (areas: string) => (areas.includes(district) ? 1 : 0);
+	const can = R.status === "No agent" || R.status === "No reply" || R.status === "Waiting";
+	const near = (a: { areas: string; market: string }) =>
+		a.areas.includes(R.district) ? 2 : a.market === "Nationwide" ? 1 : 0;
 	const list = agents
-		.filter((a) => a.status === "Approved" && !R.agents.includes(a.name))
-		.sort((a, b) => near(b.areas) - near(a.areas));
+		.filter((a) => a.status === "Approved" && !R.asked.some((x) => x.id === a.userId))
+		.sort((a, b) => near(b) - near(a));
+	const names = (ids: string[]) =>
+		ids.map((id) => agents.find((a) => a.userId === id)?.name ?? "").join(", ");
 	return (
 		<SidePanel
 			title={R.home}
@@ -416,26 +409,18 @@ function OwnerReq({ at }: { at: string }) {
 						type="button"
 						className="k-btn"
 						disabled={!picks.length}
-						onClick={() =>
-							admin.act(
-								{
-									reqs: up(reqs, "ref", R.ref, {
-										status: "Waiting",
-										agents: picks,
-									}),
-								},
-								`Request from ${R.owner} was sent to ${picks.join(", ")}`,
-							)
-						}
+						onClick={() => void admin.askMoreAgents(R, picks, names(picks))}
 					>
 						Send request
 					</button>
 				) : undefined
 			}
 		>
-			<p className="kd-note" style={{ margin: "0 0 24px" }}>
-				{R.note}
-			</p>
+			{R.note && (
+				<p className="kd-note" style={{ margin: "0 0 24px" }}>
+					{R.note}
+				</p>
+			)}
 			<Rows
 				rows={[
 					["Request", R.ref],
@@ -450,25 +435,24 @@ function OwnerReq({ at }: { at: string }) {
 			{can && (
 				<>
 					<div className="kd-sech">
-						<h3 className="k-h2">Send to agents</h3>
+						<h3 className="k-h2">Send to more agents</h3>
 						<span className="k-small">
 							{picks.length} of {max} chosen
 						</span>
 					</div>
+					{!list.length && <p className="k-hint">No other approved agent can take it.</p>}
 					<div className="k-box">
 						{list.map((a) => {
-							const on = picks.includes(a.name);
+							const on = picks.includes(a.userId);
 							return (
-								<label key={a.name} className="kd-pick">
+								<label key={a.userId} className="kd-pick">
 									<input
 										type="checkbox"
 										className="k-check"
 										checked={on}
 										disabled={!on && picks.length >= max}
 										onChange={() =>
-											setPicks((p) =>
-												on ? p.filter((x) => x !== a.name) : [...p, a.name],
-											)
+											setPicks((p) => (on ? p.filter((x) => x !== a.userId) : [...p, a.userId]))
 										}
 									/>
 									<span>
@@ -487,46 +471,56 @@ function OwnerReq({ at }: { at: string }) {
 	);
 }
 
-/* New guide / Edit guide */
-function Guide({
-	start,
-}: {
-	start: {
-		id: number;
-		title: string;
-		cat: GuideCat;
-		body: string;
-		by?: string;
-	};
-}) {
-	const posts = useAdmin((s) => s.posts);
-	const me = useAdmin(
-		(s) => s.team.find((t) => t.role === s.staff) ?? s.team[0],
-	);
-	const [p, setP] = useState(start);
+/* New guide / Edit guide. The text is typed in parts: a "## Heading" line, then its text */
+const NEW_POST: Post = {
+	id: "",
+	slug: "",
+	title: "",
+	cat: "Buying",
+	excerpt: "",
+	cover: "",
+	to: "search-buy",
+	cta: "Search homes",
+	body: "## First heading\nWhat to say under it.",
+	by: "",
+	when: "",
+	status: "Draft",
+};
+const TO_WORD: Record<Post["to"], string> = {
+	"search-buy": "Search homes to buy",
+	"search-rent": "Search homes to rent",
+	"list-your-home": "List your home",
+};
+
+function Guide({ start }: { start: Post | null }) {
+	const [p, setP] = useState<Post>(start ?? NEW_POST);
 	const [err, setErr] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [uploading, setUploading] = useState(false);
 	const ids = useId();
-	const save = (status: "Draft" | "Published") => {
-		if (!p.title.trim()) return setErr("Give the guide a title.");
-		const row = {
-			...p,
-			title: p.title.trim(),
-			status,
-			by: p.by || me.name,
-			when: status === "Published" ? "Today" : "Not published",
-		};
-		admin.act(
-			{
-				posts: p.id
-					? up(posts, "id", p.id, row)
-					: [
-							{ ...row, id: Math.max(0, ...posts.map((x) => x.id)) + 1 },
-							...posts,
-						],
-			},
-			status === "Published" ? "Guide published" : "Draft saved",
-		);
+	const put = (x: Partial<Post>) => {
+		setP({ ...p, ...x });
+		setErr("");
 	};
+	const save = async (publish?: boolean) => {
+		if (p.title.trim().length < 3) return setErr("Give the guide a title.");
+		if (publish && !p.cover) return setErr("Add a cover photo before you publish.");
+		if (publish && !partsOf(p.body).length) return setErr("Write the guide before you publish.");
+		setBusy(true);
+		await admin.saveGuide(p, publish);
+		setBusy(false);
+	};
+	const cover = async (file: File | undefined) => {
+		if (!file) return;
+		setUploading(true);
+		try {
+			put({ cover: await uploadGuideCover(file) });
+		} catch (e) {
+			setErr(e instanceof Error && !("status" in e) ? e.message : problem(e));
+		}
+		setUploading(false);
+	};
+	const live = p.status === "Published";
 	return (
 		<SidePanel
 			title={p.id ? "Edit guide" : "New guide"}
@@ -535,19 +529,17 @@ function Guide({
 			plain
 			foot={
 				<>
-					<button
-						type="button"
-						className="k-btn sec"
-						onClick={() => save("Draft")}
-					>
-						Save draft
-					</button>
-					<button
-						type="button"
-						className="k-btn"
-						onClick={() => save("Published")}
-					>
-						Publish
+					{live ? (
+						<button type="button" className="k-btn sec" disabled={busy} onClick={() => save(false)}>
+							Take off the website
+						</button>
+					) : (
+						<button type="button" className="k-btn sec" disabled={busy} onClick={() => save()}>
+							Save draft
+						</button>
+					)}
+					<button type="button" className="k-btn" disabled={busy || uploading} onClick={() => save(live ? undefined : true)}>
+						{live ? "Save changes" : "Publish"}
 					</button>
 				</>
 			}
@@ -561,18 +553,11 @@ function Guide({
 						id={`${ids}-t`}
 						className="k-input"
 						value={p.title}
+						maxLength={140}
 						aria-invalid={!!err}
 						aria-describedby={err ? `${ids}-err` : undefined}
-						onChange={(e) => {
-							setP({ ...p, title: e.target.value });
-							setErr("");
-						}}
+						onChange={(e) => put({ title: e.target.value })}
 					/>
-					{err && (
-						<span className="k-err" id={`${ids}-err`} role="alert">
-							{err}
-						</span>
-					)}
 				</div>
 				<div>
 					<label className="k-label" htmlFor={`${ids}-c`}>
@@ -582,7 +567,7 @@ function Guide({
 						id={`${ids}-c`}
 						className="k-input"
 						value={p.cat}
-						onChange={(e) => setP({ ...p, cat: e.target.value as GuideCat })}
+						onChange={(e) => put({ cat: e.target.value as GuideCat })}
 					>
 						<option>Buying</option>
 						<option>Selling</option>
@@ -591,7 +576,6 @@ function Guide({
 				</div>
 				<div>
 					<span className="k-label">Cover photo</span>
-					{/* TODO(integration): upload the cover with src/lib/cloudinary.ts; the sample keeps nothing */}
 					<label
 						className="k-drop"
 						style={{
@@ -600,14 +584,35 @@ function Guide({
 							justifyContent: "center",
 							minHeight: 46,
 							cursor: "pointer",
+							backgroundImage: p.cover ? `url('${photo(p.cover, 600)}')` : undefined,
+							backgroundSize: "cover",
+							backgroundPosition: "center",
 						}}
 					>
-						<span className="k-link">
+						<span className="k-link" style={p.cover ? { background: "var(--bg)", padding: "4px 8px" } : undefined}>
 							<UploadSimple className="ic" size={20} />
-							Choose a photo
+							{uploading ? "Uploading…" : p.cover ? "Choose another photo" : "Choose a photo"}
 						</span>
-						<input type="file" accept="image/*" className="k-file" />
+						<input
+							type="file"
+							accept="image/*"
+							className="k-file"
+							disabled={uploading}
+							onChange={(e) => void cover(e.target.files?.[0])}
+						/>
 					</label>
+				</div>
+				<div className="k-wide">
+					<label className="k-label" htmlFor={`${ids}-x`}>
+						Short summary (under the title)
+					</label>
+					<input
+						id={`${ids}-x`}
+						className="k-input"
+						maxLength={300}
+						value={p.excerpt}
+						onChange={(e) => put({ excerpt: e.target.value })}
+					/>
 				</div>
 				<div className="k-wide">
 					<label className="k-label" htmlFor={`${ids}-b`}>
@@ -616,11 +621,46 @@ function Guide({
 					<textarea
 						id={`${ids}-b`}
 						className="k-input"
-						rows={12}
+						rows={14}
 						value={p.body}
-						onChange={(e) => setP({ ...p, body: e.target.value })}
+						onChange={(e) => put({ body: e.target.value })}
+					/>
+					<span className="k-small">Start each part with a line like ## Visit twice. The text under it follows.</span>
+				</div>
+				<div>
+					<label className="k-label" htmlFor={`${ids}-to`}>
+						Button goes to
+					</label>
+					<select
+						id={`${ids}-to`}
+						className="k-input"
+						value={p.to}
+						onChange={(e) => put({ to: e.target.value as Post["to"] })}
+					>
+						{(Object.keys(TO_WORD) as Post["to"][]).map((k) => (
+							<option key={k} value={k}>
+								{TO_WORD[k]}
+							</option>
+						))}
+					</select>
+				</div>
+				<div>
+					<label className="k-label" htmlFor={`${ids}-cta`}>
+						Button words
+					</label>
+					<input
+						id={`${ids}-cta`}
+						className="k-input"
+						maxLength={40}
+						value={p.cta}
+						onChange={(e) => put({ cta: e.target.value })}
 					/>
 				</div>
+				{err && (
+					<span className="k-err k-wide" id={`${ids}-err`} role="alert">
+						{err}
+					</span>
+				)}
 			</div>
 		</SidePanel>
 	);
@@ -628,10 +668,79 @@ function Guide({
 
 const ROLES: StaffRole[] = ["Home checker", "Support", "Editor", "Admin"];
 
+/* a payment that came in without a request (most often a plan): staff type what they see in MoMo or the bank */
+function RecordPayment() {
+	const [f, setF] = useState({ email: "", label: "", amount: "", method: "mtn" as Payment["method"], payerRef: "" });
+	const [err, setErr] = useState("");
+	const [busy, setBusy] = useState(false);
+	const ids = useId();
+	const put = (p: Partial<typeof f>) => {
+		setF({ ...f, ...p });
+		setErr("");
+	};
+	const save = async () => {
+		const amount = Number(f.amount.replace(/\D/g, ""));
+		if (!/^\S+@\S+\.\S+$/.test(f.email.trim())) return setErr("Enter the payer's email address.");
+		if (f.label.trim().length < 3) return setErr("Say what it is for, for example Agent plan, September.");
+		if (amount < 100) return setErr("Enter the amount in Rwf.");
+		if (f.payerRef.trim().length < 3) return setErr("Enter the transaction reference.");
+		setBusy(true);
+		await admin.recordPayment({ email: f.email.trim(), label: f.label.trim(), amount, method: f.method, payerRef: f.payerRef.trim() });
+		setBusy(false);
+	};
+	const field = (k: "email" | "label" | "amount" | "payerRef", label: string, extra?: React.InputHTMLAttributes<HTMLInputElement>) => (
+		<div>
+			<label className="k-label" htmlFor={`${ids}-${k}`}>
+				{label}
+			</label>
+			<input id={`${ids}-${k}`} className="k-input" autoComplete="off" value={f[k]} onChange={(e) => put({ [k]: e.target.value })} {...extra} />
+		</div>
+	);
+	return (
+		<Mid label="Record a payment" onClose={admin.close}>
+			<h2 className="k-h3" style={{ marginBottom: 16 }}>
+				Record a payment
+			</h2>
+			<div className="k-grid2">
+				{field("email", "Payer's email", { type: "email" })}
+				{field("label", "For", { placeholder: "Agent plan, September 2026" })}
+				{field("amount", "Amount in Rwf", { inputMode: "numeric" })}
+				<div>
+					<label className="k-label" htmlFor={`${ids}-m`}>
+						Paid with
+					</label>
+					<select id={`${ids}-m`} className="k-input" value={f.method} onChange={(e) => put({ method: e.target.value as Payment["method"] })}>
+						{(Object.keys(PAY_WORD) as Payment["method"][]).map((k) => (
+							<option key={k} value={k}>
+								{PAY_WORD[k]}
+							</option>
+						))}
+					</select>
+				</div>
+				<div className="k-wide">{field("payerRef", "Transaction reference")}</div>
+			</div>
+			{err && (
+				<span className="k-err" role="alert">
+					{err}
+				</span>
+			)}
+			<div className="k-row" style={{ marginTop: 32, justifyContent: "flex-end" }}>
+				<button type="button" className="k-btn sec" onClick={admin.close}>
+					Cancel
+				</button>
+				<button type="button" className="k-btn" disabled={busy} onClick={save}>
+					{busy ? "Saving…" : "Record it"}
+				</button>
+			</div>
+		</Mid>
+	);
+}
+
 function AddStaff() {
-	const team = useAdmin((s) => s.team);
+	const { team } = useAdminStaff();
 	const [f, setF] = useState({ name: "", email: "", role: ROLES[0] });
 	const [err, setErr] = useState("");
+	const [busy, setBusy] = useState(false);
 	const ids = useId();
 	const put = (p: Partial<typeof f>) => {
 		setF({ ...f, ...p });
@@ -644,10 +753,8 @@ function AddStaff() {
 			return setErr("Enter a name and a valid email address.");
 		if (team.some((t) => t.email.toLowerCase() === email.toLowerCase()))
 			return setErr("This person is already on the staff list.");
-		admin.act(
-			{ team: [...team, { name, email, role: f.role, status: "Invited" }] },
-			`${name} was invited as ${f.role.toLowerCase()}`,
-		);
+		setBusy(true);
+		void admin.inviteStaff(name, email, f.role).finally(() => setBusy(false));
 	};
 	return (
 		<Mid label="Add staff" onClose={admin.close}>
@@ -708,8 +815,8 @@ function AddStaff() {
 				<button type="button" className="k-btn sec" onClick={admin.close}>
 					Cancel
 				</button>
-				<button type="button" className="k-btn" onClick={save}>
-					Send invite
+				<button type="button" className="k-btn" disabled={busy} onClick={save}>
+					{busy ? "Sending…" : "Add to staff"}
 				</button>
 			</div>
 		</Mid>
@@ -736,21 +843,52 @@ function Help({ view }: { view: AdminView }) {
 function Confirm() {
 	const ask = useAdmin((s) => s.ask);
 	if (!ask) return null;
+	// a new question starts with an empty box
+	return <ConfirmBox key={ask.t} ask={ask} />;
+}
+
+function ConfirmBox({ ask }: { ask: NonNullable<AdminAsk> }) {
+	const [why, setWhy] = useState("");
+	const [err, setErr] = useState("");
+	const box = useId();
+	const yes = () => {
+		if (ask.why && why.trim().length < (ask.whyMin ?? 5)) return setErr("Write at least a few words.");
+		ask.yes(why.trim());
+	};
 	return (
 		<Mid label={ask.t} alert onClose={admin.closeAsk}>
 			<h2 className="k-h3">{ask.t}</h2>
 			<p className="k-p" style={{ margin: "8px 0 24px" }}>
 				{ask.d}
 			</p>
+			{ask.why && (
+				<div style={{ marginBottom: 24 }}>
+					<label className="k-label" htmlFor={box}>
+						{ask.why}
+					</label>
+					<textarea
+						id={box}
+						className="k-input"
+						rows={3}
+						maxLength={1000}
+						value={why}
+						onChange={(e) => {
+							setWhy(e.target.value);
+							setErr("");
+						}}
+					/>
+					{err && (
+						<span className="k-err" role="alert">
+							{err}
+						</span>
+					)}
+				</div>
+			)}
 			<div className="k-row" style={{ justifyContent: "flex-end" }}>
 				<button type="button" className="k-btn sec" onClick={admin.closeAsk}>
 					Go back
 				</button>
-				<button
-					type="button"
-					className={`k-btn ${ask.bad ? "bad" : ""}`}
-					onClick={ask.yes}
-				>
+				<button type="button" className={`k-btn ${ask.bad ? "bad" : ""}`} onClick={yes}>
 					{ask.a}
 				</button>
 			</div>

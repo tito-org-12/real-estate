@@ -5,17 +5,23 @@ import {
 	UploadSimple,
 	WhatsappLogo,
 } from "@phosphor-icons/react";
+import type { Route } from "next";
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useModal } from "@/components/im/dialog";
 import { SidePanel } from "@/components/im/side-panel";
 import { Tip } from "@/components/im/tip";
 import { DistrictOptions } from "@/components/site/district-select";
+import { DASH_TYPE_FROM } from "@/data/dash-data";
 import { dash, useDash } from "@/data/dash-store";
 import { type DashHome, type DashType, STAGES } from "@/data/dash-types";
 import { photo } from "@/data/format";
-import { DAYS, HELP, IMG } from "@/data/sample/dashboard";
+import { HELP } from "@/data/dash-help";
+import { dayWords, momentOf, when } from "@/data/from-api";
+import { useBusy, useNotes } from "@/data/hooks";
 import { store } from "@/data/store";
+import { uploadPhoto } from "@/lib/upload";
+import { client, problem, queryClient } from "@/utils/orpc";
 import {
 	HREF,
 	plural,
@@ -100,13 +106,19 @@ type Form = {
 	upi: string;
 	desc: string;
 	furnished: boolean;
-	photos: number;
+	/** the photos already uploaded, kept in this order */
+	kept: { publicId: string; alt: string }[];
+	/** new photos, uploaded when the form is sent */
+	files: File[];
 };
 
-/* Add a home / Edit home */
-function HomeForm({ start }: { start: Partial<DashHome> & { id: number } }) {
-	const m = useMine();
+const MAX_PHOTOS = 20;
+
+/* Edit home. A new home is added on the website's "List your home", which also puts the pin on the map. */
+function HomeForm({ start }: { start: Partial<DashHome> & { id: string } }) {
 	const uid = useId();
+	const [busy, setBusy] = useState(false);
+	const [fail, setFail] = useState("");
 	const [f, setF] = useState<Form>(() => ({
 		title: start.title ?? "",
 		deal: start.deal ?? "Rent",
@@ -120,8 +132,12 @@ function HomeForm({ start }: { start: Partial<DashHome> & { id: number } }) {
 		upi: start.upi ?? "",
 		desc: start.desc ?? "",
 		furnished: !!start.furnished,
-		photos: start.photos ?? (start.id ? 8 : 0),
+		kept: start.photoList ?? [],
+		files: [],
 	}));
+	const previews = useMemo(() => f.files.map((x) => URL.createObjectURL(x)), [f.files]);
+	useEffect(() => () => previews.forEach((u) => URL.revokeObjectURL(u)), [previews]);
+	const count = f.kept.length + f.files.length;
 	const [err, setErr] = useState<Partial<Record<keyof Form, string>>>({});
 	const put = <K extends keyof Form>(k: K, v: Form[K]) => {
 		setF((x) => ({ ...x, [k]: v }));
@@ -129,7 +145,7 @@ function HomeForm({ start }: { start: Partial<DashHome> & { id: number } }) {
 	};
 	const rent = f.deal === "Rent";
 	const rooms = f.type === "House" || f.type === "Apartment";
-	const submit = () => {
+	const submit = async () => {
 		const e: typeof err = {};
 		if (!f.title.trim()) e.title = "Give the home a short title.";
 		if (!f.district) e.district = "Choose the district.";
@@ -137,33 +153,45 @@ function HomeForm({ start }: { start: Partial<DashHome> & { id: number } }) {
 		if (!num(f.price)) e.price = "Enter the price in Rwf.";
 		if (!rent && !f.upi.trim())
 			e.upi = "Enter the parcel number so we can check the title.";
+		if (!count) e.kept = "Add at least one photo.";
+		if (count > MAX_PHOTOS) e.kept = `At most ${MAX_PHOTOS} photos.`;
 		setErr(e);
 		if (Object.keys(e).length) return;
-		const who =
-			m.role === "owner"
-				? { owner: m.me.name }
-				: m.role === "agent"
-					? { agent: m.me.name }
-					: {};
-		dash.saveHome({
-			views: 0,
-			...start,
-			...who,
-			status: start.status ?? "In review",
-			title: f.title.trim(),
-			deal: f.deal,
-			type: f.type,
-			district: f.district,
-			sector: f.sector.trim(),
-			beds: rooms ? num(f.beds) : 0,
-			size: num(f.size),
-			price: num(f.price),
-			deposit: rent ? num(f.deposit) || undefined : undefined,
-			upi: f.upi.trim(),
-			desc: f.desc,
-			furnished: rent ? f.furnished : undefined,
-			photos: f.photos,
-		});
+		if (start.lat === undefined || start.lng === undefined)
+			return setFail("Add a new home on List your home, so it gets its pin on the map.");
+		setBusy(true);
+		setFail("");
+		try {
+			const added = [];
+			for (const file of f.files) added.push({ publicId: await uploadPhoto(file), alt: "" });
+			const why = await dash.saveHome({
+				id: start.id,
+				version: start.version,
+				title: f.title.trim(),
+				deal: f.deal === "Rent" ? "rent" : "sale",
+				type: DASH_TYPE_FROM[f.type],
+				district: f.district,
+				sector: f.sector.trim(),
+				beds: rooms ? num(f.beds) : 0,
+				baths: rooms ? (start.baths ?? 0) : 0,
+				size: num(f.size),
+				price: num(f.price),
+				priceOnRequest: !!start.priceOnRequest,
+				deposit: rent ? num(f.deposit) || null : null,
+				upi: f.upi.trim() || null,
+				description: f.desc,
+				furnished: rent && f.furnished,
+				garden: !!start.garden,
+				lat: start.lat,
+				lng: start.lng,
+				photos: [...f.kept, ...added],
+			});
+			setFail(why);
+		} catch (x) {
+			setFail(x instanceof Error ? x.message : "The photos did not upload. Try again.");
+		} finally {
+			setBusy(false);
+		}
 	};
 	const input = (
 		k: "title" | "sector" | "beds" | "size" | "price" | "deposit" | "upi",
@@ -201,7 +229,7 @@ function HomeForm({ start }: { start: Partial<DashHome> & { id: number } }) {
 	);
 	return (
 		<SidePanel
-			title={start.id ? "Edit home" : "Add a home"}
+			title="Edit home"
 			onClose={dash.close}
 			width={560}
 			plain
@@ -210,12 +238,17 @@ function HomeForm({ start }: { start: Partial<DashHome> & { id: number } }) {
 					<button type="button" className="k-btn sec" onClick={dash.close}>
 						Cancel
 					</button>
-					<button type="button" className="k-btn" onClick={submit}>
-						Send for checking
+					<button type="button" className="k-btn" disabled={busy} onClick={submit}>
+						{busy ? "Sending..." : "Send for checking"}
 					</button>
 				</>
 			}
 		>
+			{fail && (
+				<div className="kd-note bad" role="alert" style={{ marginBottom: 24 }}>
+					{fail}
+				</div>
+			)}
 			{start.reason && (
 				<div className="kd-note bad" style={{ marginBottom: 24 }}>
 					{start.reason}
@@ -337,20 +370,51 @@ function HomeForm({ start }: { start: Partial<DashHome> & { id: number } }) {
 							<UploadSimple className="ic" size={20} />
 							Choose photos
 						</span>
-						{/* TODO(integration): upload to Cloudinary (src/lib/cloudinary.ts); here only the count is kept */}
 						<input
 							type="file"
 							accept="image/*"
 							multiple
 							className="k-file"
-							onChange={(e) =>
-								put("photos", f.photos + (e.target.files?.length ?? 0))
-							}
+							onChange={(e) => {
+								const more = [...(e.target.files ?? [])];
+								e.target.value = "";
+								put("files", [...f.files, ...more]);
+							}}
 						/>
 					</label>
-					{f.photos > 0 && (
-						<span className="k-hint">
-							{plural(f.photos, "photo", "photos")} added
+					{count > 0 && (
+						<>
+							<span className="k-hint">{plural(count, "photo", "photos")}</span>
+							<div className="k-row" style={{ marginTop: 8 }}>
+								{f.kept.map((p, i) => (
+									<button
+										key={p.publicId}
+										type="button"
+										className="k-pic"
+										aria-label={`Remove photo ${i + 1}`}
+										title="Remove"
+										style={{ width: 72, height: 54, backgroundImage: `url('${photo(p.publicId, 200)}')` }}
+										onClick={() => put("kept", f.kept.filter((x) => x !== p))}
+									/>
+								))}
+								{f.files.map((file, i) => (
+									<button
+										key={previews[i]}
+										type="button"
+										className="k-pic"
+										aria-label={`Remove new photo ${i + 1}`}
+										title="Remove"
+										style={{ width: 72, height: 54, backgroundImage: `url('${previews[i]}')` }}
+										onClick={() => put("files", f.files.filter((x) => x !== file))}
+									/>
+								))}
+							</div>
+							<span className="k-hint">Choose a photo to remove it.</span>
+						</>
+					)}
+					{err.kept && (
+						<span className="k-err" role="alert">
+							{err.kept}
 						</span>
 					)}
 				</div>
@@ -360,7 +424,7 @@ function HomeForm({ start }: { start: Partial<DashHome> & { id: number } }) {
 }
 
 /* one enquiry: the message, progress, private note, and the way to answer */
-function Enquiry({ id }: { id: number }) {
+function Enquiry({ id }: { id: string }) {
 	const m = useMine();
 	const router = useRouter();
 	const L = m.s.leads.find((l) => l.id === id);
@@ -379,11 +443,10 @@ function Enquiry({ id }: { id: number }) {
 						<button
 							type="button"
 							className="k-btn sec"
+							disabled={!L.phone}
 							onClick={() => {
 								contacted();
-								store.say(
-									`On the real site this opens WhatsApp with ${L.phone}.`,
-								);
+								window.open(`https://wa.me/${L.phone.replace(/\D/g, "")}`, "_blank", "noopener");
 							}}
 						>
 							<WhatsappLogo className="ic" size={20} />
@@ -392,10 +455,10 @@ function Enquiry({ id }: { id: number }) {
 						<button
 							type="button"
 							className="k-btn"
+							disabled={!L.conversationId}
 							onClick={() => {
 								contacted();
-								const t = dash.talk(L.name, h?.title ?? "");
-								router.push(`${HREF.messages}?t=${t}` as typeof HREF.messages);
+								router.push(`${HREF.messages}?t=${L.conversationId}` as typeof HREF.messages);
 							}}
 						>
 							<ChatCircleText className="ic" size={20} />
@@ -440,18 +503,20 @@ function Enquiry({ id }: { id: number }) {
 					<span className="k-label">Agent</span>
 					<select
 						className="k-input"
-						value={L.agent}
+						value={L.agentId ?? ""}
 						onChange={(e) => {
-							dash.setLead(L.id, { agent: e.target.value });
-							if (e.target.value)
-								store.say(`${L.name} is now with ${e.target.value}.`);
+							const id = e.target.value || null;
+							const who = m.s.team.find((t) => t.userId === id)?.name ?? "";
+							void dash.assignLead(L, id, who);
 						}}
 					>
-						<option value="">Choose an agent</option>
+						<option value="">No agent</option>
 						{m.s.team
-							.filter((t) => t.role === "Agent" && t.status === "Active")
+							.filter((t) => t.status === "Active" && t.userId)
 							.map((t) => (
-								<option key={t.name}>{t.name}</option>
+								<option key={t.id} value={t.userId}>
+									{t.name}
+								</option>
 							))}
 					</select>
 				</label>
@@ -471,17 +536,25 @@ function Enquiry({ id }: { id: number }) {
 }
 
 const TIMES = ["09:30", "11:00", "14:00", "16:00", "17:30"];
+/** the next 7 days, from tomorrow */
+const NEXT_DAYS = () => Array.from({ length: 7 }, (_, i) => dayWords(i + 1));
 
 /* Book a visit / Change the time */
 function BookVisit({
 	b,
 }: {
-	b: { id: number; home: number; day: number | null; time: string };
+	b: { id: string; home: string; day: number | null; time: string };
 }) {
 	const router = useRouter();
+	const m = useMine();
 	const [day, setDay] = useState(b.day);
 	const [time, setTime] = useState(b.time);
-	const home = dash.home(b.home);
+	const [sending, setSending] = useState(false);
+	const home = m.home(b.home);
+	const days = NEXT_DAYS();
+	// times the owner already has a confirmed visit for this home
+	const taken = useBusy(b.home, true).data ?? [];
+	const off = (n: number, t: string) => taken.includes(momentOf(n, t).getTime());
 	const title = b.id ? "Change the time" : "Book a visit";
 	return (
 		<Mid label={title} onClose={dash.close}>
@@ -491,7 +564,7 @@ function BookVisit({
 			</p>
 			<span className="k-label">Day</span>
 			<div className="k-row" style={{ marginBottom: 24 }}>
-				{DAYS.map((d) => (
+				{days.map((d) => (
 					<button
 						key={d.n}
 						type="button"
@@ -511,6 +584,7 @@ function BookVisit({
 						type="button"
 						className="k-chip"
 						aria-pressed={time === t}
+						disabled={day !== null && off(day, t)}
 						onClick={() => setTime(t)}
 					>
 						{t}
@@ -527,11 +601,13 @@ function BookVisit({
 				<button
 					type="button"
 					className="k-btn"
-					disabled={day === null || !time}
-					onClick={() => {
+					disabled={day === null || !time || sending}
+					onClick={async () => {
 						if (day === null) return;
-						dash.bookVisit({ id: b.id, home: b.home, day, time });
-						router.push(HREF.visits);
+						setSending(true);
+						const ok = await dash.bookVisit({ id: b.id, home: b.home, day, time });
+						setSending(false);
+						if (ok) router.push(HREF.visits);
 					}}
 				>
 					{b.id ? "Save new time" : "Request this visit"}
@@ -543,8 +619,9 @@ function BookVisit({
 
 function Invite() {
 	const [name, setName] = useState("");
-	const [phone, setPhone] = useState("");
+	const [email, setEmail] = useState("");
 	const [err, setErr] = useState("");
+	const [busy, setBusy] = useState(false);
 	return (
 		<Mid label="Invite an agent" onClose={dash.close}>
 			<h2 className="k-h3" style={{ marginBottom: 16 }}>
@@ -566,14 +643,14 @@ function Invite() {
 				</div>
 				<div>
 					<label>
-						<span className="k-label">Phone</span>
+						<span className="k-label">Email</span>
 						<input
 							className="k-input"
-							type="tel"
-							placeholder="+250"
-							value={phone}
+							type="email"
+							placeholder="name@example.com"
+							value={email}
 							onChange={(e) => {
-								setPhone(e.target.value);
+								setEmail(e.target.value);
 								setErr("");
 							}}
 						/>
@@ -595,9 +672,16 @@ function Invite() {
 				<button
 					type="button"
 					className="k-btn"
-					onClick={() => setErr(dash.invite(name, phone))}
+					disabled={busy}
+					onClick={async () => {
+						if (name.trim().length < 2) return setErr("Enter their name.");
+						if (!/^\S+@\S+\.\S+$/.test(email.trim())) return setErr("Enter a valid email address.");
+						setBusy(true);
+						setErr(await dash.invite(name, email));
+						setBusy(false);
+					}}
 				>
-					Send invite
+					{busy ? "Sending..." : "Send invite"}
 				</button>
 			</div>
 		</Mid>
@@ -605,7 +689,7 @@ function Invite() {
 }
 
 /* one of my homes: price, status, what we asked for, and what can be done with it */
-function OneHome({ id }: { id: number }) {
+function OneHome({ id }: { id: string }) {
 	const m = useMine();
 	const H = m.home(id);
 	if (!H) return null;
@@ -628,11 +712,12 @@ function OneHome({ id }: { id: number }) {
 			onClose={dash.close}
 			plain
 			foot={
-				ended ? undefined : (
+				// in an agency the agent who listed a home changes it; the manager looks
+				ended || m.isAgency ? undefined : (
 					<button
 						type="button"
 						className="k-btn"
-						onClick={() => dash.open({ k: "edit", home: H })}
+						onClick={() => void dash.editHome(H)}
 					>
 						Edit home
 					</button>
@@ -645,7 +730,7 @@ function OneHome({ id }: { id: number }) {
 				aria-label={H.title}
 				style={{
 					aspectRatio: "16/9",
-					backgroundImage: `url('${photo(IMG[H.id] ?? "modern")}')`,
+					backgroundImage: H.cover ? `url('${photo(H.cover)}')` : undefined,
 				}}
 			/>
 			<div
@@ -701,7 +786,12 @@ function OneHome({ id }: { id: number }) {
 					</li>
 				</ol>
 			)}
-			<div className="k-row">
+			{m.isAgency && (
+				<p className="k-small" style={{ marginBottom: 24 }}>
+					Listed by {H.agent || "an agent"}. Only they can change it.
+				</p>
+			)}
+			<div className="k-row" hidden={m.isAgency}>
 				{H.status === "Live" && [
 					big("Pause", () =>
 						dash.setListing(
@@ -724,20 +814,30 @@ function OneHome({ id }: { id: number }) {
 						}),
 					),
 				]}
+				{/* promoting is a payment Imitungo Market's team records: it starts once they mark it paid */}
 				{H.status === "Live" &&
-					!m.s.promoted[H.id] &&
-					big("Promote", () =>
+					!H.promoteWaiting &&
+					big(H.promotedUntil ? "Promote 7 more days" : "Promote", () =>
 						dash.confirm({
 							t: `Promote ${H.title}?`,
-							d: `It shows first in the search for 7 days. You pay Rwf 10,000 with ${m.s.payBy}.`,
-							a: "Pay Rwf 10,000",
-							yes: () =>
-								dash.act(
-									{ promoted: { ...m.s.promoted, [H.id]: true } },
-									`${H.title} is promoted for 7 days.`,
-								),
+							d: `It shows first in the search for 7 days, with a "Promoted" mark. It costs Rwf 10,000: pay with MoMo or by bank, and it starts once our team sees the payment.`,
+							a: "Ask to promote",
+							yes: () => void dash.promote(H),
 						}),
 					)}
+				{H.promoteWaiting && (
+					<p className="k-small" style={{ margin: "8px 0" }}>
+						Promotion waiting for payment. Pay Rwf 10,000, then our team starts it.{" "}
+						<button type="button" className="k-link" onClick={() => void dash.cancelPromote(H)}>
+							Take it back
+						</button>
+					</p>
+				)}
+				{H.promotedUntil && (
+					<p className="k-small" style={{ margin: "8px 0" }}>
+						Promoted until {new Date(H.promotedUntil).toLocaleDateString("en-GB", { timeZone: "Africa/Kigali", day: "numeric", month: "long" })}.
+					</p>
+				)}
 				{H.status === "Paused" &&
 					big("Show again", () =>
 						dash.setListing(
@@ -755,11 +855,7 @@ function OneHome({ id }: { id: number }) {
 								d: "This removes the home and its photos.",
 								a: "Delete home",
 								bad: true,
-								yes: () =>
-									dash.act(
-										{ listings: m.s.listings.filter((x) => x.id !== H.id) },
-										`${H.title} deleted.`,
-									),
+								yes: () => dash.removeHome(H.id, H.title),
 							}),
 						true,
 					)}
@@ -789,40 +885,56 @@ function Help({ view }: { view: View }) {
 	);
 }
 
-/* notifications are the same list as To do */
+/* the bell: what happened (every email we sent you), newest first. Opening it marks them read; the
+   ones that were new stay bold until the panel closes */
 function Notes() {
-	const m = useMine();
 	const router = useRouter();
+	const q = useNotes(true);
+	const list = q.data ?? [];
+	const unread = list.some((n) => !n.readAt);
+	useEffect(() => {
+		if (!unread) return;
+		client.notifications
+			.readAll()
+			.then(() => queryClient.setQueryData(["notes-unread"], 0))
+			.catch(() => {});
+	}, [unread]);
+	const close = () => {
+		dash.close();
+		void queryClient.invalidateQueries({ queryKey: ["notes"] });
+	};
 	return (
-		<SidePanel title="Notifications" onClose={dash.close} width={420} flush>
-			{m.todo.length ? (
-				m.todo.map((t) => (
+		<SidePanel title="Notifications" onClose={close} width={420} flush>
+			{q.isPending ? (
+				<p className="k-p" style={{ padding: "var(--pad)" }}>
+					Loading…
+				</p>
+			) : q.isError ? (
+				<p className="k-p" style={{ padding: "var(--pad)" }}>
+					{problem(q.error)}
+				</p>
+			) : list.length ? (
+				list.map((n) => (
 					<button
-						key={t.t}
+						key={n.id}
 						type="button"
 						className="kd-pick"
 						style={{ width: "100%" }}
 						onClick={() => {
-							dash.close();
-							if (t.href) router.push(t.href);
-							t.run?.();
+							close();
+							if (n.link) router.push(n.link as Route);
 						}}
 					>
 						<span>
-							<span className="t-strong" style={{ display: "block" }}>
-								{t.t}
+							<span className={n.readAt ? "t-text" : "t-strong"} style={{ display: "block" }}>
+								{n.text}
 							</span>
-							<span className="k-small">{t.d}</span>
+							<span className="k-small">{when(n.createdAt)}</span>
 						</span>
 					</button>
 				))
 			) : (
-				<button
-					type="button"
-					className="kd-pick"
-					style={{ width: "100%" }}
-					onClick={dash.close}
-				>
+				<button type="button" className="kd-pick" style={{ width: "100%" }} onClick={close}>
 					<span className="t-strong">Nothing new</span>
 				</button>
 			)}

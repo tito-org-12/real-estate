@@ -1,13 +1,17 @@
 "use client";
 import type { Route } from "next";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 import { Tip } from "@/components/im/tip";
-import { initials } from "@/data/format";
-import { AGENTS } from "@/data/sample/agents";
-import { KIGALI } from "@/data/sample/homes";
-import { store, useStore } from "@/data/store";
-import type { OwnerForm } from "@/data/types";
+import { useMe } from "@/data/dash-data";
+import { agentsWord, initials } from "@/data/format";
+import { useAgents, useOwnerRequest, useSite } from "@/data/hooks";
+import { KIGALI } from "@/data/places";
+import { store } from "@/data/store";
+import type { Agent, OwnerForm } from "@/data/types";
+import { problem } from "@/utils/orpc";
+import { NeedUser } from "./need-user";
 import { useParam } from "@/lib/link-state";
 import { useKept } from "@/lib/use-kept";
 import { DistrictOptions } from "../district-select";
@@ -43,14 +47,15 @@ const SPECS: Record<OwnerForm["type"], string> = {
 	Land: "Land",
 };
 
-/** agents who work near the home, the best fit first */
-function matches(o: OwnerForm) {
+/** approved agents who work near the home, the best fit first */
+function matches(all: Agent[], o: OwnerForm) {
 	const area = KIGALI.includes(o.district) ? "Kigali" : o.district;
-	return AGENTS.map((a) => {
-		const near = a.city === area ? 2 : a.city === "Nationwide" ? 1 : 0;
-		const fit = a.spec === SPECS[o.type];
-		return { ...a, near, fit, score: near + (fit ? 4 : 0) };
-	})
+	return all
+		.map((a) => {
+			const near = a.city === area ? 2 : a.city === "Nationwide" ? 1 : 0;
+			const fit = a.spec === SPECS[o.type] || a.spec === "All kinds of homes";
+			return { ...a, near, fit, score: near + (fit ? 4 : 0) };
+		})
 		.filter((a) => a.near)
 		.sort((x, y) => y.score - x.score);
 }
@@ -111,8 +116,37 @@ function HowItWorks({ title, steps }: { title: string; steps: string[] }) {
 export { HowItWorks, Steps };
 
 export function AskAnAgent() {
+	return (
+		<NeedUser>
+			<AskForm />
+		</NeedUser>
+	);
+}
+
+function AskForm() {
 	const router = useRouter();
-	const [o, setO, forget] = useKept<OwnerForm>("im-ask-an-agent", START);
+	const site = useSite();
+	const me = useMe().data;
+	const all = useAgents().data ?? [];
+	const open = useOwnerRequest().data?.open;
+	const [o, setO, forget] = useKept<OwnerForm>("im-ask-an-agent", {
+		...START,
+		name: me?.name ?? "",
+		phone: me?.phone ?? "",
+		email: me?.email ?? "",
+	});
+	const [sending, setSending] = useState(false);
+	// the contact details start from the account, once it has loaded
+	// biome-ignore lint/correctness/useExhaustiveDependencies: fill once, when the person loads
+	useEffect(() => {
+		if (!me) return;
+		setO((x) => ({
+			...x,
+			name: x.name || me.name,
+			phone: x.phone || (me.phone ?? ""),
+			email: x.email || me.email,
+		}));
+	}, [me?.id]);
 	const [stepText, setStep] = useParam("step", "1");
 	const step = Math.max(0, Math.min(2, (Number(stepText) || 1) - 1));
 	const [e, setE] = useState<Partial<Record<keyof OwnerForm, string>>>({});
@@ -204,21 +238,27 @@ export function AskAnAgent() {
 			);
 		}
 		if (step === 2) {
-			store.sendOwnerRequest(o);
-			forget();
-			return router.push("/ask-an-agent/request");
+			setSending(true);
+			return store
+				.sendOwnerRequest(o)
+				.then(() => {
+					forget();
+					router.push("/ask-an-agent/request");
+				})
+				.catch((x) => store.say(problem(x)))
+				.finally(() => setSending(false));
 		}
 		// the best agents are ticked for people, once for each kind of home and place
 		const k = [o.purpose, o.type, o.district].join("|");
 		if (step === 1 && k !== key) {
-			const m = matches(o);
+			const m = matches(all, o);
 			const fit = m.filter((a) => a.fit);
 			setKey(k);
 			setO((x) => ({
 				...x,
 				agents: (fit.length ? fit : m.slice(0, 1))
-					.slice(0, 3)
-					.map((a) => a.name),
+					.slice(0, site.maxAgents)
+					.map((a) => a.userId),
 			}));
 		}
 		go(step + 1);
@@ -229,6 +269,15 @@ export function AskAnAgent() {
 			<div className="w w-form">
 				<div>
 					<h1 className="k-h1">Ask an agent to sell or rent out your home</h1>
+					{open && (
+						<p className="kd-note" style={{ margin: "16px 0" }}>
+							You already have a request waiting.{" "}
+							<Link className="k-link" href="/ask-an-agent/request">
+								See it
+							</Link>{" "}
+							and choose an agent, or cancel it, before you ask again.
+						</p>
+					)}
 					<Steps list={["Your home", "Your details", "Agents"]} at={step} />
 					{step === 0 && (
 						<>
@@ -370,13 +419,19 @@ export function AskAnAgent() {
 								Choose up to three. They see your phone number only after they
 								accept.
 							</p>
+							{!matches(all, o).length && (
+								<p className="kd-note" style={{ marginBottom: 16 }}>
+									No agent works in {o.district} on Imitungo Market yet. You can list the home
+									yourself on List your home.
+								</p>
+							)}
 							<div className="k-box">
-								{matches(o).map((a) => {
-									const on = o.agents.includes(a.name);
-									const off = !on && o.agents.length >= 3;
+								{matches(all, o).map((a) => {
+									const on = o.agents.includes(a.userId);
+									const off = !on && o.agents.length >= site.maxAgents;
 									return (
 										<label
-											key={a.name}
+											key={a.userId}
 											style={{
 												display: "flex",
 												gap: 16,
@@ -395,8 +450,8 @@ export function AskAnAgent() {
 													set(
 														"agents",
 														on
-															? o.agents.filter((x) => x !== a.name)
-															: [...o.agents, a.name],
+															? o.agents.filter((x) => x !== a.userId)
+															: [...o.agents, a.userId],
 													)
 												}
 												className="k-check"
@@ -468,8 +523,8 @@ export function AskAnAgent() {
 						>
 							Back
 						</button>
-						<button type="button" className="k-btn" onClick={next}>
-							{step === 2 ? "Send request" : "Continue"}
+						<button type="button" className="k-btn" disabled={sending || !!open} onClick={next}>
+							{sending ? "Sending..." : step === 2 ? "Send request" : "Continue"}
 						</button>
 					</div>
 				</div>
@@ -477,8 +532,8 @@ export function AskAnAgent() {
 					title="How it works"
 					steps={[
 						"You send one request, free",
-						"Up to three agents get it",
-						"They answer within 24 hours",
+						`Up to ${agentsWord(site.maxAgents)} get it`,
+						`They answer within ${site.replyHours} hours`,
 						"You choose one",
 					]}
 				/>
@@ -488,9 +543,20 @@ export function AskAnAgent() {
 }
 
 export function MyAgentRequest() {
+	return (
+		<NeedUser>
+			<RequestStatus />
+		</NeedUser>
+	);
+}
+
+function RequestStatus() {
 	const router = useRouter();
-	const q = useStore((s) => s.ownerSent);
+	const req = useOwnerRequest();
+	const site = useSite();
+	const q = req.data;
 	const [asking, setAsking] = useState(false);
+	if (req.isPending) return <div className="page" />;
 	if (!q)
 		return (
 			<div className="page">
@@ -498,7 +564,7 @@ export function MyAgentRequest() {
 					<div className="k-empty">
 						<h1 className="k-h3">You have no agent request</h1>
 						<p className="k-p">
-							Ask up to three agents to sell or rent out your home.
+							Ask up to {agentsWord(site.maxAgents)} to sell or rent out your home.
 						</p>
 						<button
 							type="button"
@@ -521,14 +587,14 @@ export function MyAgentRequest() {
 			? `${ok}${ok === 1 ? " agent is" : " agents are"} ready to help`
 			: waiting.length
 				? `Request sent to ${n}${n === 1 ? " agent" : " agents"}`
-				: "No agent could take this request";
+				: "No agent could take this request yet";
 	const sub = mine
 		? "Next, agree a time to visit your home."
 		: ok
 			? "Message them, then choose one."
 			: waiting.length
-				? "They have 24 hours to answer."
-				: "We are looking for another agent near you.";
+				? `They have ${site.replyHours} hours to answer. We email you when one does.`
+				: "Our team is asking other agents near you.";
 	return (
 		<div className="page">
 			<div className="w w-form">
@@ -539,62 +605,40 @@ export function MyAgentRequest() {
 					</p>
 					<div className="k-box">
 						{q.answers.map((a) => (
-							<div key={a.name} className="w-agrow">
+							<div key={a.id} className="w-agrow">
 								<span className="k-av">{initials(a.name)}</span>
 								<div style={{ flex: 1, minWidth: 150 }}>
-									<div className="t-title">{a.name}</div>
+									<Link className="t-title" href={`/agents/${a.slug}` as Route}>
+										{a.name}
+									</Link>
 									<div className="k-small">{a.agency}</div>
 								</div>
 								<span className="k-small">{a.status}</span>
 								{(a.status === "Accepted" || a.status === "Your agent") && (
 									<div className="k-row" style={{ flexBasis: "100%" }}>
-										{!mine && (
+										{!mine && q.open && (
 											<button
 												type="button"
 												className="k-btn sec sm"
-												onClick={() => store.chooseAgent(a.name)}
+												onClick={() => void store.chooseAgent(q.id, a.id, a.name)}
 											>
 												Choose this agent
 											</button>
 										)}
-										<button
-											type="button"
-											className="k-btn sec sm"
-											onClick={() =>
-												router.push(
-													`/messages?t=${encodeURIComponent(`req-${a.name}`)}` as Route,
-												)
-											}
-										>
-											Message
-										</button>
+										{a.conversationId && (
+											<button
+												type="button"
+												className="k-btn sec sm"
+												onClick={() => router.push(`/messages?t=${a.conversationId}` as Route)}
+											>
+												Message
+											</button>
+										)}
 									</div>
 								)}
 							</div>
 						))}
 					</div>
-					{!mine && waiting[0] && (
-						<div
-							className="kd-note"
-							style={{
-								marginTop: 16,
-								display: "flex",
-								flexWrap: "wrap",
-								gap: 12,
-								alignItems: "center",
-								justifyContent: "space-between",
-							}}
-						>
-							<span>Demo only</span>
-							<button
-								type="button"
-								className="k-btn sec sm"
-								onClick={() => store.ownerReply(waiting[0].name, "Accepted")}
-							>
-								Show an agent accepting
-							</button>
-						</div>
-					)}
 				</div>
 				<aside>
 					<div className="kd-card" style={{ padding: 0 }}>
@@ -612,7 +656,7 @@ export function MyAgentRequest() {
 							</div>
 						))}
 					</div>
-					{!asking ? (
+					{!q.open ? null : !asking ? (
 						<button
 							type="button"
 							className="k-link bad"
@@ -623,16 +667,15 @@ export function MyAgentRequest() {
 					) : (
 						<div className="kd-card">
 							<p className="t-text" style={{ marginBottom: 16 }}>
-								Cancel this request? We tell the agents that you no longer need
+								Cancel this request? The agents see that you no longer need
 								them.
 							</p>
 							<div className="k-row">
 								<button
 									type="button"
 									className="k-btn bad sm"
-									onClick={() => {
-										store.cancelOwnerRequest();
-										router.push("/list-your-home");
+									onClick={async () => {
+										if (await store.cancelOwnerRequest(q.id)) router.push("/list-your-home");
 									}}
 								>
 									Cancel request

@@ -15,11 +15,12 @@ import {
 	UsersThree,
 } from "@phosphor-icons/react";
 import type { Route } from "next";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { useDashData, useInbox, useMe } from "@/data/dash-data";
+import { useOwnerRequest } from "@/data/hooks";
 import { dash, useDash } from "@/data/dash-store";
-import type { DashHome, Role } from "@/data/dash-types";
-import { DAYS, PEOPLE } from "@/data/sample/dashboard";
-import { store } from "@/data/store";
+import type { DashHome, Person, Role } from "@/data/dash-types";
+import { dayWords } from "@/data/from-api";
 
 export type View =
 	| "home"
@@ -98,10 +99,11 @@ export const ini = (n: string) =>
 		.map((x) => x[0])
 		.slice(0, 2)
 		.join("");
-export const dayName = (n: number) =>
-	DAYS.find((d) => d.n === n) ?? { n, d: "Monday 31 August", s: "Mon 31 Aug" };
-export const priceOf = (l: { price: number; deal: string }) =>
-	`Rwf ${l.price.toLocaleString("en-US")}${l.deal === "Rent" ? " a month" : ""}`;
+export const dayName = (n: number) => dayWords(n);
+export const priceOf = (l: { price: number; deal: string; priceOnRequest?: boolean }) =>
+	l.priceOnRequest
+		? "Price on request"
+		: `Rwf ${l.price.toLocaleString("en-US")}${l.deal === "Rent" ? " a month" : ""}`;
 export const specs = (l: { beds: number; type: string; size: number }) =>
 	(l.beds && l.type !== "Land" ? `${l.beds} bedrooms, ` : "") +
 	(l.size ? `${l.size} m²` : l.type);
@@ -118,64 +120,69 @@ export const needsTag = (s: string) => s in TAG;
 export type Todo = { t: string; d: string; href?: Route; run?: () => void };
 
 export function useMine() {
-	const s = useDash((x) => x);
+	const ui = useDash((x) => x);
+	const meQ = useMe();
+	// the roles the person really has, from the server: buyer always, owner, agent once approved,
+	// agency when they manage one
+	const roles: Role[] = meQ.data?.roles ?? ["buyer"];
+	// a role the person does not have (an old tab, or the last home deleted) falls back to buyer
+	const role: Role = roles.includes(ui.role) ? ui.role : "buyer";
+	const data = useDashData(role);
+	const inboxQ = useInbox(role === "agent");
+	const askQ = useOwnerRequest();
+	useEffect(() => {
+		if (!data.loading && role !== ui.role) dash.setRole(role);
+	}, [data.loading, role, ui.role]);
 	return useMemo(() => {
-		const role = s.role;
-		const me = PEOPLE[role];
+		const s = {
+			...ui,
+			team: data.team,
+			agency: data.agency,
+			listings: data.listings,
+			leads: data.leads,
+			visits: data.visits,
+			talks: data.talks,
+			saved: data.saved,
+		};
+		const me: Person & { email: string; phone: string; lang: string } = {
+			id: data.me?.id ?? "",
+			name: data.me?.name || "You",
+			sub:
+				role === "agency"
+					? (data.agency?.agency.name ?? "Agency")
+					: role === "agent"
+						? "Agent"
+						: role === "owner"
+							? "Owner"
+							: "Buyer",
+			email: data.me?.email ?? "",
+			phone: data.me?.phone ?? "",
+			lang: data.me?.lang === "en" ? "English" : "Kinyarwanda",
+		};
 		const isOwner = role === "owner";
 		const isAgent = role === "agent";
 		const isAgency = role === "agency";
 		const isBuyer = role === "buyer";
-		const home = (id: number) => s.listings.find((l) => l.id === id);
-		const title = (id: number) => home(id)?.title ?? "";
-		const listings = s.listings.filter((l) =>
-			isOwner
-				? l.owner === me.name
-				: isAgent
-					? l.agent === me.name
-					: isAgency
-						? !l.owner
-						: false,
-		);
-		const leads = s.leads.filter((l) => {
-			const h = home(l.home);
-			return isOwner
-				? h?.owner === me.name
-				: isAgent
-					? l.agent === me.name
-					: isAgency
-						? !h?.owner
-						: false;
-		});
+		const home = (id: string) => s.listings.find((l) => l.id === id);
+		const title = (id: string) => home(id)?.title ?? "";
+		// the API already gives this role's homes and enquiries (owner, agent, or the agency's agents)
+		const listings = isBuyer ? [] : data.mine;
+		const leads = isBuyer ? [] : s.leads;
 		const visits = s.visits
-			.filter((x) =>
-				isBuyer
-					? x.buyer === me.name
-					: x.host === me.name || (isAgency && !home(x.home)?.owner),
-			)
-			.sort((a, b) => a.day - b.day || a.time.localeCompare(b.time));
-		const talks = isAgency
-			? []
-			: s.talks.filter((t) => t.a === me.name || t.b === me.name);
-		const unread = talks.filter((t) => t.unread === me.name);
+			.filter((x) => (isBuyer ? x.mine === "visitor" : x.mine === "host"))
+			.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+		const talks = isAgency ? [] : s.talks;
+		const unread = talks.filter((t) => t.unread);
 		const newLeads = leads.filter((l) => l.stage === "New");
 		const unassigned = leads.filter((l) => !l.agent);
 		const asked = visits.filter((x) => x.status === "Requested");
 		const fix = listings.filter((l) => l.status === "Needs changes");
-		const inbox = s.requests
-			.map((r) => ({ r, a: r.agents.find((a) => a.name === me.name) }))
-			.filter(
-				(
-					x,
-				): x is {
-					r: (typeof s.requests)[number];
-					a: NonNullable<typeof x.a>;
-				} => !!x.a,
-			);
-		const inboxNew = inbox.filter((x) => x.a.status === "Waiting");
-		const ask = s.requests.find((r) => r.owner === me.name);
-		const askOk = ask ? ask.agents.filter((a) => a.status === "Accepted") : [];
-		const chosen = ask?.agents.find((a) => a.status === "Your agent");
+		// requests from owners to me as an agent, and my own request as an owner
+		const inbox = isAgent ? (inboxQ.data ?? []) : [];
+		const inboxNew = inbox.filter((x) => x.status === "open" && (x.mine === "waiting" || x.mine === "no_reply"));
+		const ask = askQ.data ?? null;
+		const askOk = ask ? ask.answers.filter((a) => a.status === "Accepted") : [];
+		const chosen = ask?.answers.find((a) => a.status === "Your agent");
 		const counts: Partial<Record<View, number>> = {
 			messages: unread.length,
 			visits: isBuyer ? 0 : asked.length,
@@ -183,12 +190,17 @@ export function useMine() {
 			requests: isAgent ? inboxNew.length : chosen ? 0 : askOk.length,
 			listings: fix.length,
 		};
-		const edit = (l: DashHome) => () => dash.open({ k: "edit", home: l });
-		const lead = (id: number) => () => dash.open({ k: "lead", id });
+		const edit = (l: DashHome) => () => void dash.editHome(l);
+		const lead = (id: string) => () => dash.open({ k: "lead", id });
 		const todo: Todo[] = [];
-		const other = (t: { a: string; b: string }) =>
-			t.a === me.name ? t.b : t.a;
+		const other = (t: { with: string }) => t.with;
 		if (isBuyer) {
+			if (meQ.data?.agentStatus === "applied")
+				todo.push({
+					t: "We are checking your agent application",
+					d: "We email you within two working days",
+					href: "/become-an-agent" as Route,
+				});
 			if (unread.length)
 				todo.push({
 					t: plural(unread.length, "new message", "new messages"),
@@ -215,14 +227,14 @@ export function useMine() {
 			if (isAgent)
 				for (const x of inboxNew)
 					todo.push({
-						t: `Reply to ${x.r.owner}`,
-						d: `${x.r.home}, ${x.r.left}`,
+						t: `Reply to ${x.contactName}`,
+						d: `${x.sector}, ${x.district}, ${x.ref}`,
 						href: HREF.requests,
 					});
 			if (isOwner && ask && askOk.length && !chosen)
 				todo.push({
 					t: `${plural(askOk.length, "agent wants", "agents want")} to help you`,
-					d: ask.home,
+					d: `${ask.sector}, ${ask.district}`,
 					href: HREF.requests,
 				});
 			for (const l of newLeads)
@@ -254,8 +266,8 @@ export function useMine() {
 			for (const t of s.team.filter((x) => x.status === "Invited"))
 				todo.push({
 					t: `${t.name} has not joined yet`,
-					d: "Invite sent on 30 August",
-					run: () => store.say(`Invite sent again to ${t.name}.`),
+					d: `Invite sent to ${t.email}`,
+					href: HREF.team,
 				});
 		}
 		const upcoming = visits.filter(
@@ -264,6 +276,8 @@ export function useMine() {
 		const live = listings.filter((l) => l.status === "Live");
 		return {
 			s,
+			roles,
+			loading: data.loading,
 			role,
 			me,
 			isOwner,
@@ -288,5 +302,5 @@ export function useMine() {
 			views: listings.reduce((n, l) => n + l.views, 0),
 			nav: NAV[role],
 		};
-	}, [s]);
+	}, [ui, data, role, roles, meQ.data, inboxQ.data, askQ.data]);
 }

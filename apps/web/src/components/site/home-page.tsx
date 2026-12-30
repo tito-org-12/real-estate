@@ -2,9 +2,9 @@
 import type { Route } from "next";
 import Link from "next/link";
 import { HomeCard } from "@/components/im/home-card";
-import { photo } from "@/data/format";
-import { useGuides, useHomesById } from "@/data/hooks";
-import { AREAS, HOMES, NEW_IDS, STAR_ID } from "@/data/sample/homes";
+import { agentsWord, photo } from "@/data/format";
+import { useGuides, useNewHomes, useOwnerRequest, useSite } from "@/data/hooks";
+import { AREAS } from "@/data/places";
 import { useStore } from "@/data/store";
 import { searchHref } from "@/lib/link-state";
 import { FindBar } from "./find-bar";
@@ -12,15 +12,14 @@ import { FindBar } from "./find-bar";
 const areaHref = (q: string) =>
 	searchHref({
 		text: q,
-		deal: HOMES.some((p) => p.place.endsWith(q) && p.deal === "Buy")
-			? "Buy"
-			: "Rent",
+		deal: "Buy",
 	}) as Route;
 
 export function HomePage() {
-	const fresh = useHomesById(NEW_IDS).data ?? [];
+	const fresh = useNewHomes(8).data ?? [];
 	const guides = (useGuides().data ?? []).slice(0, 3);
-	const ownerSent = useStore((s) => s.ownerSent);
+	const ownerSent = !!useOwnerRequest().data;
+	const site = useSite();
 	return (
 		<div className="page">
 			<section className="p-top">
@@ -31,9 +30,6 @@ export function HomePage() {
 				<div className="w">
 					<h1 className="t-hero">Discover Rwanda’s finest homes and land</h1>
 					<FindBar />
-					<Link href={`/homes/${STAR_ID}`} className="p-star">
-						Valley House, Kimihurura
-					</Link>
 				</div>
 			</section>
 
@@ -120,7 +116,9 @@ export function HomePage() {
 						</div>
 						<div>
 							<h3>Ask an agent to do it</h3>
-							<p>Free. Up to three agents answer within 24 hours.</p>
+							<p>
+								Free. Up to {agentsWord(site.maxAgents)} answer within {site.replyHours} hours.
+							</p>
 							<Link
 								href={ownerSent ? "/ask-an-agent/request" : "/ask-an-agent"}
 								className="k-btn"

@@ -2,6 +2,7 @@
 import { Heart as HeartIcon } from "@phosphor-icons/react";
 import type { Route } from "next";
 import { useRouter } from "next/navigation";
+import { useSavedIds } from "@/data/hooks";
 import { store, useStore } from "@/data/store";
 
 /* black on every page, red when the home is saved or the mouse is over it */
@@ -10,13 +11,13 @@ export function Heart({
 	title,
 	className = "k-heart",
 }: {
-	id: number;
+	id: string;
 	title: string;
 	className?: string;
 }) {
 	const router = useRouter();
 	const user = useStore((s) => s.user);
-	const on = useStore((s) => s.saved.includes(id));
+	const on = (useSavedIds().data ?? []).includes(id);
 	return (
 		<button
 			type="button"
@@ -26,7 +27,7 @@ export function Heart({
 			onClick={(e) => {
 				e.stopPropagation();
 				if (!user) return needSignIn((h) => router.push(h), `/homes/${id}`);
-				store.toggleSave(id, title, () => router.push("/saved"));
+				void store.toggleSave(id, title, () => router.push("/saved"));
 			}}
 		>
 			<HeartIcon className="ic" size={20} weight={on ? "fill" : "regular"} />

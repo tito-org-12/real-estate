@@ -1,9 +1,9 @@
 "use client";
 import { CaretRight, Plus } from "@phosphor-icons/react";
+import Link from "next/link";
 import { dash } from "@/data/dash-store";
 import { type DashHome, type Lead, STAGES } from "@/data/dash-types";
 import { photo } from "@/data/format";
-import { IMG } from "@/data/sample/dashboard";
 import { store } from "@/data/store";
 import { useParam } from "@/lib/link-state";
 import { ini, priceOf, useMine } from "../mine";
@@ -28,7 +28,7 @@ export function Homes() {
 		.map((l) => ({
 			key: String(l.id),
 			open: () => dash.open({ k: "home", id: l.id }),
-			pic: photo(IMG[l.id] ?? "modern"),
+			pic: l.cover ? photo(l.cover, 400) : "",
 			a: l.title,
 			a2: `${l.sector}, ${l.district}`,
 			cells: [
@@ -59,14 +59,10 @@ export function Homes() {
 		<Table
 			title={m.nav.find((n) => n[0] === "listings")?.[1] ?? "Homes"}
 			cta={
-				<button
-					type="button"
-					className="k-btn"
-					onClick={() => dash.open({ k: "edit", home: { id: 0 } })}
-				>
+				<Link className="k-btn" href="/list-your-home">
 					<Plus className="ic" size={20} />
 					Add a home
-				</button>
+				</Link>
 			}
 			tabs={Object.keys(HOME_TABS)}
 			tab={tab}
@@ -215,15 +211,16 @@ export function Team() {
 	const [tab, setTab] = useParam("tab", "All");
 	const [q, setQ] = useParam("q");
 	const team = m.s.team;
+	const manager = !!m.s.agency?.manager;
 	const rows: Row[] = team
 		.filter(
-			(t) => (tab === "All" || t.status === tab) && hit(q, t.name, t.phone),
+			(t) => (tab === "All" || t.status === tab) && hit(q, t.name, t.email),
 		)
 		.map((t) => ({
-			key: t.name,
+			key: t.id,
 			av: ini(t.name),
 			a: t.name,
-			a2: t.phone,
+			a2: t.status === "Invited" ? t.email : t.notAgent ? "Not an approved agent yet" : t.email,
 			cells: [
 				{ l: "Role", v: t.role },
 				{
@@ -233,86 +230,60 @@ export function Team() {
 				{
 					l: "Enquiries",
 					v: String(
-						m.s.leads.filter((l) => l.agent === t.name && l.stage !== "Closed")
-							.length,
+						m.s.leads.filter((l) => l.agentId === t.userId && l.stage !== "Closed").length,
 					),
 				},
 				{ l: "Status", v: t.status },
 			],
 			acts:
-				t.name === m.me.name
+				!manager || t.userId === m.me.id
 					? []
 					: t.status === "Invited"
 						? [
-								{
-									t: "Send again",
-									go: () => store.say(`Invite sent again to ${t.name}.`),
-								},
-								{
-									t: "Cancel invite",
-									go: () =>
-										dash.act(
-											{ team: team.filter((x) => x.name !== t.name) },
-											"Invite cancelled.",
-										),
-								},
+								{ t: "Send again", go: () => void dash.teamAction(t, "resend") },
+								{ t: "Cancel invite", go: () => void dash.teamAction(t, "remove") },
 							]
 						: [
-								{
-									t: t.role === "Manager" ? "Make agent" : "Make manager",
-									go: () =>
-										dash.setMember(
-											t.name,
-											{ role: t.role === "Manager" ? "Agent" : "Manager" },
-											`${t.name} is now ${t.role === "Manager" ? "an agent." : "a manager."}`,
-										),
-								},
 								t.status === "Paused"
-									? {
-											t: "Let back in",
-											go: () =>
-												dash.setMember(
-													t.name,
-													{ status: "Active" },
-													`${t.name} can use Imitungo Market again.`,
-												),
-										}
+									? { t: "Let back in", go: () => void dash.teamAction(t, "active") }
 									: {
-											t: "Pause access",
+											t: "Pause",
 											go: () =>
 												dash.confirm({
-													t: `Pause access for ${t.name}?`,
-													d: "They will not be able to sign in. Their homes stay live and open enquiries go back to you to assign.",
-													a: "Pause access",
-													yes: () =>
-														dash.setMember(
-															t.name,
-															{ status: "Paused" },
-															`${t.name} can no longer sign in.`,
-															{
-																leads: m.s.leads.map((l) =>
-																	l.agent === t.name && l.stage !== "Closed"
-																		? { ...l, agent: "" }
-																		: l,
-																),
-															},
-														),
+													t: `Pause ${t.name}?`,
+													d: "They stay signed in to their own account, but are not part of the team until you let them back in. Give their open enquiries to someone else.",
+													a: "Pause",
+													yes: () => void dash.teamAction(t, "pause"),
 												}),
 										},
+								{
+									t: "Remove from team",
+									bad: true,
+									go: () =>
+										dash.confirm({
+											t: `Remove ${t.name} from the team?`,
+											d: "Their homes stay theirs. To work with you again, they need a new invite.",
+											a: "Remove",
+											bad: true,
+											yes: () => void dash.teamAction(t, "remove"),
+										}),
+								},
 							],
 		}));
 	return (
 		<Table
 			title="Team"
 			cta={
-				<button
-					type="button"
-					className="k-btn"
-					onClick={() => dash.open({ k: "invite" })}
-				>
-					<Plus className="ic" size={20} />
-					Invite an agent
-				</button>
+				manager ? (
+					<button
+						type="button"
+						className="k-btn"
+						onClick={() => dash.open({ k: "invite" })}
+					>
+						<Plus className="ic" size={20} />
+						Invite an agent
+					</button>
+				) : undefined
 			}
 			tabs={["All", "Active", "Invited", "Paused"]}
 			tab={tab}

@@ -1,9 +1,10 @@
 "use client";
+import { useOwnerRequest } from "@/data/hooks";
 import type { Route } from "next";
 import Link from "next/link";
 import { LogoMark } from "@/components/im/logo";
 import { ThemeChoice } from "@/components/im/theme-choice";
-import { AREAS, HOMES } from "@/data/sample/homes";
+import { AREAS } from "@/data/places";
 import { useStore } from "@/data/store";
 import { searchHref } from "@/lib/link-state";
 import { toTop } from "@/lib/use-screen";
@@ -12,14 +13,12 @@ import { KINDS, kindHref } from "./nav";
 const areaHref = (q: string) =>
 	searchHref({
 		text: q,
-		deal: HOMES.some((p) => p.place.endsWith(q) && p.deal === "Buy")
-			? "Buy"
-			: "Rent",
+		deal: "Buy",
 	}) as Route;
 
 export function SiteFooter() {
 	const user = useStore((s) => s.user);
-	const ownerSent = useStore((s) => s.ownerSent);
+	const ownerSent = !!useOwnerRequest().data;
 	const cols: { head: string; links: [string, Route][] }[] = [
 		{
 			head: "Find",

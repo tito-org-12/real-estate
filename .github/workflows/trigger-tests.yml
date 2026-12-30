@@ -79,6 +79,7 @@ jobs:
           echo "============================================================"
 
       - name: Resolve branch name from deployment sha
+        id: resolve-branch
         env:
           GH_TOKEN: ${{ secrets.REPO_ACCESS_TOKEN }}
           DEPLOY_SHA: ${{ github.event.deployment.sha }}
@@ -89,6 +90,7 @@ jobs:
           echo "=================== BRANCH NAME ==================="
           echo "branch: $branches"
           echo "====================================================="
+          echo "branch=$branches" >> "$GITHUB_OUTPUT"
 
 # name: Trigger Playwright Tests
 # on:

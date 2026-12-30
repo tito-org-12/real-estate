@@ -16,15 +16,13 @@ import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { LogoMark } from "@/components/im/logo";
 import { dash, useDash } from "@/data/dash-store";
+import { useUnreadNotes } from "@/data/hooks";
 import type { Role } from "@/data/dash-types";
 import { HREF, ini, NAV, useMine, viewOf } from "./mine";
 import { Panels } from "./panels";
 
-/* The design's "Preview as" bar switches the sample person. It is not part of the product:
-   it shows only in development, or when NEXT_PUBLIC_PREVIEW_ROLES=1. */
-const PREVIEW =
-	process.env.NODE_ENV !== "production" ||
-	process.env.NEXT_PUBLIC_PREVIEW_ROLES === "1";
+/* The "View as" bar switches between the roles the person really has (buyer, and owner once they
+   have a home). It shows only when there is more than one. */
 const ROLES: [Role, string][] = [
 	["buyer", "Buyer"],
 	["owner", "Owner"],
@@ -37,7 +35,6 @@ export function DashShell({ children }: { children: ReactNode }) {
 	const router = useRouter();
 	const view = viewOf(path);
 	const m = useMine();
-	const read = useDash((s) => s.read[s.role]);
 	const [menu, setMenu] = useState(false);
 	useEffect(() => dash.restoreRole(), []);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new page closes the menu and any open panel
@@ -46,9 +43,10 @@ export function DashShell({ children }: { children: ReactNode }) {
 		setMenu(false);
 	}, [path]);
 	const allowed = m.nav.some((n) => n[0] === view);
-	const noteCount = read ? 0 : m.todo.length;
+	const noteCount = useUnreadNotes().data ?? 0;
 	const count = (v: string) => m.counts[v as keyof typeof m.counts] || 0;
 	const curIndex = m.nav.findIndex((n) => n[0] === view);
+	const PREVIEW = m.roles.length > 1;
 	return (
 		<div
 			className="kd"
@@ -59,9 +57,9 @@ export function DashShell({ children }: { children: ReactNode }) {
 			{PREVIEW && (
 				<div className="kd-prev">
 					<span style={{ marginRight: 8, whiteSpace: "nowrap" }}>
-						Preview as
+						View as
 					</span>
-					{ROLES.map(([k, l]) => (
+					{ROLES.filter(([k]) => m.roles.includes(k)).map(([k, l]) => (
 						<button
 							key={k}
 							type="button"

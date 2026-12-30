@@ -1,10 +1,12 @@
 "use client";
-/* Rules for everyone. Nothing changes until Save changes. */
+/* Rules for everyone. Nothing changes until Save changes; only an admin can save (the server checks).
+   Each server reads them again within a minute. */
 import { useState } from "react";
 import { Tip } from "@/components/im/tip";
-import { admin, useAdmin } from "@/data/admin-store";
+import { useAdminSettings } from "@/data/admin-data";
+import { admin } from "@/data/admin-store";
 import type { AdminSettings } from "@/data/admin-types";
-import { store } from "@/data/store";
+import { problem } from "@/utils/orpc";
 
 type Bool = {
 	[K in keyof AdminSettings]: AdminSettings[K] extends boolean ? K : never;
@@ -41,6 +43,21 @@ const GROUPS: [string, Line[]][] = [
 		],
 	],
 	[
+		"Plans",
+		[
+			{
+				k: "billing",
+				t: "Charge for plans",
+				d: "Off during the launch: agents and agencies see their plan as free. Promoting a home is paid either way.",
+				warn: [
+					"Start charging for plans?",
+					"Agents and agencies see the monthly price on their Plan page. Tell them before you turn this on.",
+					"Start charging",
+				],
+			},
+		],
+	],
+	[
 		"Website",
 		[
 			{ k: "twoStep", t: "Two-step sign-in for staff" },
@@ -59,17 +76,44 @@ const GROUPS: [string, Line[]][] = [
 ];
 
 export function AdminSettingsPage() {
-	const saved = useAdmin((s) => s.settings);
+	const q = useAdminSettings();
+	if (q.isPending) return <p className="k-p">Loading…</p>;
+	if (!q.data)
+		return (
+			<div className="k-empty">
+				<h3 className="k-h3">Settings did not load</h3>
+				<p className="k-p">{problem(q.error)}</p>
+			</div>
+		);
+	// a new copy of the form each time the saved settings change
+	return <SettingsForm key={JSON.stringify(q.data)} saved={q.data} />;
+}
+
+const LIMITS: Record<Num, [number, number]> = {
+	homeHours: [1, 720],
+	agentHours: [1, 720],
+	replyHours: [1, 720],
+	maxAgents: [1, 10],
+};
+
+function SettingsForm({ saved }: { saved: AdminSettings }) {
 	const [f, setF] = useState(saved);
-	const put = (p: Partial<AdminSettings>) => setF((x) => ({ ...x, ...p }));
-	const save = () => {
-		const bad = (
-			["homeHours", "agentHours", "replyHours", "maxAgents"] as const
-		).some((k) => !Number(f[k]));
-		if (bad) return store.say("Each number must be 1 or more.");
-		// TODO(integration): save the settings on the server; only an admin may change them
-		admin.set({ settings: f });
-		store.say("Settings saved.");
+	const [busy, setBusy] = useState(false);
+	const [err, setErr] = useState("");
+	const put = (p: Partial<AdminSettings>) => {
+		setF((x) => ({ ...x, ...p }));
+		setErr("");
+	};
+	const save = async () => {
+		const bad = (Object.keys(LIMITS) as Num[]).find((k) => {
+			const n = Number(f[k]);
+			const [lo, hi] = LIMITS[k];
+			return !Number.isInteger(n) || n < lo || n > hi;
+		});
+		if (bad) return setErr(`${bad === "maxAgents" ? "Agents" : "Hours"} must be from ${LIMITS[bad][0]} to ${LIMITS[bad][1]}.`);
+		setBusy(true);
+		await admin.saveSettings(f);
+		setBusy(false);
 	};
 	return (
 		<div>
@@ -157,8 +201,13 @@ export function AdminSettingsPage() {
 						</div>
 					</section>
 				))}
-				<button type="button" className="k-btn" onClick={save}>
-					Save changes
+				{err && (
+					<span className="k-err" role="alert" style={{ display: "block", marginBottom: 16 }}>
+						{err}
+					</span>
+				)}
+				<button type="button" className="k-btn" disabled={busy} onClick={save}>
+					{busy ? "Saving…" : "Save changes"}
 				</button>
 			</div>
 		</div>

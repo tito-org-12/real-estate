@@ -1,4 +1,5 @@
 "use client";
+import { useOwnerRequest } from "@/data/hooks";
 import {
 	BuildingApartment,
 	HouseLine,
@@ -12,12 +13,18 @@ import {
 import type { Route } from "next";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { photo } from "@/data/format";
-import { useStore } from "@/data/store";
+import { TYPE_FROM } from "@/data/from-api";
+import { placePoint } from "@/data/geo";
+import { newId, store, useStore } from "@/data/store";
+import { uploadPhoto } from "@/lib/upload";
+import { client, problem, queryClient } from "@/utils/orpc";
 import { useParam } from "@/lib/link-state";
 import { useKept } from "@/lib/use-kept";
+import { PinMap } from "../area-map";
 import { DistrictOptions } from "../district-select";
+import { NeedUser } from "./need-user";
 
 type Kind = "House" | "Apartment" | "Land" | "Commercial";
 const KINDS: [Kind, string, Icon][] = [
@@ -40,6 +47,10 @@ const START = {
 	price: "",
 	show: "Show price",
 	ok: false,
+	/** where the owner put the pin, as "lat,lng"; "" means the middle of the sector */
+	pin: "",
+	/** the home's id, made once, so pressing Send twice makes one home */
+	id: "",
 };
 type Form = typeof START;
 const HEADS = [
@@ -73,16 +84,37 @@ function Q({
 	);
 }
 
-/* "List your home": four steps, at least three questions on each. The question is on the left, the answer on the right. */
+const KIND_TYPE = {
+	House: "Houses",
+	Apartment: "Apartments",
+	Land: "Land",
+	Commercial: "Commercial",
+} as const;
+
+/* "List your home": four steps, at least three questions on each. The question is on the left, the answer on the right.
+   On Send the photos upload to Cloudinary, then the home goes to the API, in review until staff check it. */
 export function ListYourHome() {
+	return (
+		<NeedUser>
+			<ListForm />
+		</NeedUser>
+	);
+}
+
+function ListForm() {
 	const router = useRouter();
-	const ownerSent = useStore((s) => s.ownerSent);
+	const ownerSent = !!useOwnerRequest().data;
 	const [f, setF, forget] = useKept<Form>("im-list-your-home", START);
 	const [stepText, setStep] = useParam("step", "1");
 	const step = Math.max(0, Math.min(3, (Number(stepText) || 1) - 1));
-	const [e, setE] = useState<Partial<Record<keyof Form, string>>>({});
-	/* photos stay in this tab only; at integration they upload to the image store (lib/cloudinary.ts) */
-	const [photos, setPhotos] = useState<string[]>([]);
+	const [e, setE] = useState<Partial<Record<keyof Form | "photos", string>>>({});
+	/* photos stay in this tab until Send (they are files, which session storage cannot keep) */
+	const [files, setFiles] = useState<File[]>([]);
+	const photos = useMemo(() => files.map((x) => URL.createObjectURL(x)), [files]);
+	useEffect(() => () => photos.forEach((u) => URL.revokeObjectURL(u)), [photos]);
+	const [sending, setSending] = useState("");
+	const center = placePoint(f.district, f.sector) ?? placePoint("Gasabo", "");
+	const pin = f.pin ? (f.pin.split(",").map(Number) as [number, number]) : null;
 	const put = (v: Partial<Form>) => {
 		setF((x) => ({ ...x, ...v }));
 		setE((x) => ({
@@ -146,14 +178,52 @@ export function ListYourHome() {
 		}
 		if (step === 2 && !f.price)
 			x.price = rent ? "Enter the rent." : "Enter the price.";
+		if (step === 2 && !files.length) x.photos = "Add at least one photo.";
 		if (step === 3 && !f.ok) x.ok = "Tick the box to send your home.";
 		if (Object.keys(x).length) {
 			setE(x);
 			return showErr();
 		}
 		if (step < 3) return go(step + 1);
-		forget();
-		router.push("/sent?what=home");
+		void send();
+	};
+	const send = async () => {
+		const point = pin ?? center;
+		if (!point) return store.say("Choose the district first.");
+		const id = f.id || newId();
+		if (!f.id) setF((x) => ({ ...x, id }));
+		try {
+			const ids: string[] = [];
+			for (const [i, file] of files.entries()) {
+				setSending(`Uploading photo ${i + 1} of ${files.length}…`);
+				ids.push(await uploadPhoto(file));
+			}
+			setSending("Sending…");
+			await client.myHomes.save({
+				id,
+				title: f.title.trim(),
+				deal: f.deal === "Rent" ? "rent" : "sale",
+				type: TYPE_FROM[KIND_TYPE[f.type]],
+				district: f.district,
+				sector: f.sector.trim(),
+				price: Number(f.price) || 0,
+				priceOnRequest: f.show === "Price on request",
+				beds: Number(f.beds) || 0,
+				baths: Number(f.baths) || 0,
+				size: Number(f.size) || 0,
+				upi: f.upi.trim() || null,
+				description: f.desc.trim(),
+				lat: point[0],
+				lng: point[1],
+				photos: ids.map((publicId, i) => ({ publicId, alt: i ? "" : f.title.trim() })),
+			});
+			void queryClient.invalidateQueries({ queryKey: ["my-homes"] });
+			forget();
+			router.push("/sent?what=home");
+		} catch (e) {
+			store.say(problem(e));
+		}
+		setSending("");
 	};
 	const counter = (k: "beds" | "baths", label: string, word: string) => {
 		const n = Number(f[k]) || 0;
@@ -182,7 +252,7 @@ export function ListYourHome() {
 			</div>
 		);
 	};
-	const err = (k: keyof Form) =>
+	const err = (k: keyof Form | "photos") =>
 		e[k] ? (
 			<span className="k-err" role="alert">
 				{e[k]}
@@ -308,6 +378,18 @@ export function ListYourHome() {
 									</div>
 								</div>
 							</Q>
+							{center && (
+								<Q
+									h="Put the pin on it"
+									p="Tap the map where the home is. Only you and our staff see this point; others see the area around it."
+								>
+									<PinMap
+										center={center}
+										value={pin}
+										onChange={(p) => put({ pin: p.join(",") })}
+									/>
+								</Q>
+							)}
 						</>
 					)}
 					{step === 1 && (
@@ -409,15 +491,15 @@ export function ListYourHome() {
 										accept="image/*"
 										multiple
 										className="k-file"
+										aria-invalid={!!e.photos}
 										onChange={(x) => {
 											const files = [...(x.target.files ?? [])].slice(0, 20);
-											setPhotos((p) => [
-												...p,
-												...files.map((file) => URL.createObjectURL(file)),
-											]);
+											setFiles((p) => [...p, ...files].slice(0, 20));
+											setE((x) => ({ ...x, photos: "" }));
 										}}
 									/>
 								</label>
+								{err("photos")}
 								<div>
 									<p className="p-note">
 										{mine.length ? "Your photos" : "Examples of good photos"}
@@ -542,8 +624,8 @@ export function ListYourHome() {
 						Back
 					</button>
 					<span>{`Step ${step + 1} of 4`}</span>
-					<button type="button" className="k-btn" onClick={next}>
-						{step === 3 ? "Send for checking" : "Continue"}
+					<button type="button" className="k-btn" disabled={!!sending} onClick={next}>
+						{sending || (step === 3 ? "Send for checking" : "Continue")}
 					</button>
 				</div>
 			</div>

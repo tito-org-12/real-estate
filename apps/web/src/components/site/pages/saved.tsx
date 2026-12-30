@@ -4,13 +4,10 @@ import Link from "next/link";
 import { useState } from "react";
 import { HomeCard } from "@/components/im/home-card";
 import { priceText, rwf, sizeText } from "@/data/format";
-import { useHomesById, useSaved } from "@/data/hooks";
+import { useMatches, useNewHomes, useSaved, useSearches } from "@/data/hooks";
 import type { Home } from "@/data/types";
 import { useParam } from "@/lib/link-state";
 import { NeedUser } from "./need-user";
-
-/* sample: what "New homes for you" shows until saved searches are real */
-const FOR_YOU = [1, 4, 11, 2, 6, 12];
 
 const ROWS: [string, (p: Home) => string][] = [
 	["Price", priceText],
@@ -25,8 +22,13 @@ function Collection() {
 	const [tab] = useParam("tab");
 	const forYou = tab === "for-you";
 	const saved = useSaved();
-	const fresh = useHomesById(FOR_YOU);
-	const { data, isPending } = forYou ? fresh : saved;
+	// new homes for the person's saved searches; with none saved, the newest homes on the site
+	const searches = useSearches();
+	const hasSearches = !!searches.data?.length;
+	const matches = useMatches();
+	const fresh = useNewHomes(6);
+	const forYouQ = hasSearches ? matches : fresh;
+	const { data, isLoading: isPending } = forYou ? forYouQ : saved;
 	const items = data ?? [];
 	const [cmp, setCmp] = useState(false);
 	const three = items.slice(0, 3);
@@ -80,7 +82,27 @@ function Collection() {
 						</table>
 					</div>
 				)}
-				{!isPending && !items.length && (
+				{forYou && !hasSearches && !searches.isPending && (
+					<p className="k-p" style={{ marginBottom: 24 }}>
+						The newest homes on Imitungo Market. <Link className="k-link" href="/search">Save a search</Link> to see the
+						new homes that fit you.
+					</p>
+				)}
+				{forYou && hasSearches && (
+					<p className="k-p" style={{ marginBottom: 24 }}>
+						Homes from the last 7 days that fit your <Link className="k-link" href="/dashboard/searches">saved searches</Link>.
+					</p>
+				)}
+				{!isPending && !items.length && forYou && (
+					<div className="k-empty">
+						<h2 className="k-h3">Nothing new this week</h2>
+						<p className="k-p">We email you when a home that fits your searches appears.</p>
+						<Link href="/search" className="k-btn">
+							Search homes
+						</Link>
+					</div>
+				)}
+				{!isPending && !items.length && !forYou && (
 					<div className="k-empty">
 						<h2 className="k-h3">No saved homes yet</h2>
 						<p className="k-p">Choose the heart on a home to save it.</p>

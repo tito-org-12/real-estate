@@ -3,10 +3,21 @@
    Eight rows to a page; the tab, the search word and the page stay in the address. */
 import { Plus } from "@phosphor-icons/react";
 import { hit, type Row, Table } from "@/components/dash/table";
+import {
+	STAFF_KEY,
+	useAdminAgents,
+	useAdminGuides,
+	useAdminHomes,
+	useAdminPayments,
+	useAdminRequests,
+	useAdminStaff,
+	useAdminUsers,
+	useStaff,
+} from "@/data/admin-data";
 import { admin, up, useAdmin } from "@/data/admin-store";
-import type { StaffRole } from "@/data/admin-types";
+import type { AdminView, StaffMember, StaffRole } from "@/data/admin-types";
 import { photo } from "@/data/format";
-import { CAN, IMG, PAGES } from "@/data/sample/admin";
+import { PAGES } from "@/data/admin-pages";
 import { store } from "@/data/store";
 import { useParam } from "@/lib/link-state";
 import { cellTag, ini, rwf } from "../nav";
@@ -41,23 +52,26 @@ function NewButton({ text, go }: { text: string; go: () => void }) {
 
 export function AdminHomes() {
 	const t = useTabQ();
-	const homes = useAdmin((s) => s.homes);
+	const { homes } = useAdminHomes();
 	const rows: Row[] = homes
 		.filter(
 			(h) =>
-				(t.tab === "All" || h.status === t.tab) &&
-				hit(t.q, h.title, h.place, h.by),
+				(t.tab === "All" ||
+					h.status === t.tab ||
+					(t.tab === "In review" && h.changeWaiting) ||
+					(t.tab === "Sold" && h.status === "Rented")) &&
+				hit(t.q, h.title, h.place, h.by, h.upi),
 		)
 		.map((h) => ({
-			key: String(h.id),
+			key: h.id,
 			open: () => admin.open({ k: "home", id: h.id }),
-			pic: photo(IMG[h.id] ?? "modern"),
+			pic: h.photos[0] ? photo(h.photos[0], 400) : "",
 			a: h.title,
 			a2: `${h.place}, ${h.type}`,
 			cells: [
 				plain("Listed by", h.by, h.sent),
 				plain("Price", rwf(h.price) + (h.deal === "Rent" ? " a month" : "")),
-				status(h.status),
+				status(h.status, h.changeWaiting ? "Edit waiting for the check" : undefined),
 			],
 		}));
 	return (
@@ -77,16 +91,16 @@ export function AdminHomes() {
 
 export function AdminAgents() {
 	const t = useTabQ();
-	const agents = useAdmin((s) => s.agents);
+	const { agents } = useAdminAgents();
 	const rows: Row[] = agents
 		.filter(
 			(a) =>
 				(t.tab === "All" || a.status === t.tab) &&
-				hit(t.q, a.name, a.agency, a.areas),
+				hit(t.q, a.name, a.agency, a.areas, a.email),
 		)
 		.map((a) => ({
-			key: a.name,
-			open: () => admin.open({ k: "agent", name: a.name }),
+			key: a.userId,
+			open: () => admin.open({ k: "agent", id: a.userId }),
 			av: ini(a.name),
 			a: a.name,
 			a2: a.areas,
@@ -113,7 +127,7 @@ export function AdminAgents() {
 
 export function AdminOwners() {
 	const t = useTabQ();
-	const reqs = useAdmin((s) => s.reqs);
+	const { reqs } = useAdminRequests();
 	const rows: Row[] = reqs
 		.filter(
 			(r) =>
@@ -148,21 +162,18 @@ export function AdminOwners() {
 
 export function AdminUsers() {
 	const t = useTabQ();
-	const users = useAdmin((s) => s.users);
-	const staff = useAdmin((s) => s.staff);
-	const setUser = (name: string, st: "Active" | "Suspended", text: string) =>
-		admin.act({ users: up(users, "name", name, { status: st }) }, text);
+	const { users } = useAdminUsers();
 	const rows: Row[] = users
 		.filter(
 			(u) =>
 				(t.tab === "All" || u.kind === t.tab || u.status === t.tab) &&
-				hit(t.q, u.name, u.phone),
+				hit(t.q, u.name, u.phone, u.email),
 		)
 		.map((u) => ({
-			key: u.name,
+			key: u.id,
 			av: ini(u.name),
 			a: u.name,
-			a2: u.phone,
+			a2: [u.email, u.phone].filter(Boolean).join(", "),
 			cells: [
 				plain("Account", u.kind),
 				plain("Joined", u.joined),
@@ -172,44 +183,20 @@ export function AdminUsers() {
 				u.status === "Suspended"
 					? {
 							t: "Let back in",
-							go: () =>
-								setUser(
-									u.name,
-									"Active",
-									`${u.name} can use Imitungo Market again`,
-								),
+							go: () => void admin.setUser(u, false),
 						}
 					: {
 							t: "Suspend",
 							go: () =>
 								admin.confirm({
 									t: `Suspend ${u.name}?`,
-									d: "They will not be able to sign in or send messages.",
+									d: "They are signed out everywhere, and their live homes are hidden until you let them back in.",
 									a: "Suspend",
-									yes: () =>
-										setUser(u.name, "Suspended", `${u.name} was suspended`),
+									why: "Why? (kept in the activity log)",
+									yes: (why) => void admin.setUser(u, true, why),
 								}),
 						},
-				...(staff === "Admin"
-					? [
-							{
-								t: "Delete",
-								bad: true,
-								go: () =>
-									admin.confirm({
-										t: `Delete ${u.name}?`,
-										d: "This removes the account, saved homes and messages.",
-										a: "Delete account",
-										bad: true,
-										yes: () =>
-											admin.act(
-												{ users: users.filter((x) => x.name !== u.name) },
-												`${u.name}'s account was deleted`,
-											),
-									}),
-							},
-						]
-					: []),
+				// Delete is not offered: no API removes an account yet (messages and the activity log keep it)
 			],
 		}));
 	return (
@@ -217,7 +204,7 @@ export function AdminUsers() {
 			{...t}
 			title="Users"
 			find="Search users"
-			tabs={["All", "Buyer", "Owner", "Agency manager", "Suspended"]}
+			tabs={["All", "Buyer", "Owner", "Staff", "Suspended"]}
 			cls="a-users"
 			heads={["Name", "Account", "Joined", "Status", ""]}
 			rows={rows}
@@ -229,57 +216,68 @@ export function AdminUsers() {
 
 export function AdminPayments() {
 	const t = useTabQ();
-	const pays = useAdmin((s) => s.pays);
+	const { pays, loading } = useAdminPayments(t.q);
 	const rows: Row[] = pays
-		.filter(
-			(p) =>
-				(t.tab === "All" || p.status === t.tab) &&
-				hit(t.q, p.who, p.what, p.ref),
-		)
+		.filter((p) => t.tab === "All" || p.status === t.tab)
 		.map((p) => ({
-			key: p.ref,
+			key: p.id,
 			a: p.who,
-			a2: p.what,
+			a2: `${p.ref} · ${p.what}`,
 			cells: [
 				plain("Amount", rwf(p.amount)),
 				plain("Date", p.day),
-				plain("Paid with", p.by),
-				p.status === "Waiting"
-					? { l: "Status", v: "Waiting", tag: "k-tag line" }
-					: status(p.status),
+				plain("Paid with", p.by, p.payerRef || undefined),
+				p.status === "Waiting" ? { l: "Status", v: "Waiting", tag: "k-tag line" } : status(p.status, p.note || undefined),
 			],
-			acts:
-				p.status === "Waiting"
+			acts: [
+				...(p.status !== "Paid"
 					? [
 							{
 								t: "Mark as paid",
 								go: () =>
-									admin.act(
-										{ pays: up(pays, "ref", p.ref, { status: "Paid" }) },
-										`Payment from ${p.who} marked as paid`,
-									),
+									admin.confirm({
+										t: `Mark ${p.ref} as paid?`,
+										d: `${rwf(p.amount)} from ${p.who} by ${p.by}. Check that the money arrived, then type the payer's transaction reference.`,
+										a: "Mark as paid",
+										why: "Transaction reference",
+										whyMin: 3,
+										yes: (ref) => void admin.payAction(p, "paid", ref),
+									}),
+							},
+							{ t: "Send reminder", go: () => void admin.payAction(p, "remind") },
+						]
+					: []),
+				...(p.status === "Waiting"
+					? [
+							{
+								t: "Mark as failed",
+								bad: true,
+								go: () =>
+									admin.confirm({
+										t: `Mark ${p.ref} as failed?`,
+										d: `${p.who} sees this on their Plan page.`,
+										a: "Mark as failed",
+										bad: true,
+										why: "What went wrong?",
+										whyMin: 3,
+										yes: (note) => void admin.payAction(p, "failed", note),
+									}),
 							},
 						]
-					: p.status === "Failed"
-						? [
-								{
-									t: "Send reminder",
-									// TODO(integration): send the reminder by SMS or email
-									go: () => store.say(`Reminder sent to ${p.who}.`),
-								},
-							]
-						: [],
+					: []),
+			],
 		}));
 	return (
 		<Table
 			{...t}
 			title="Payments"
+			cta={<NewButton text="Record a payment" go={() => admin.open({ k: "pay" })} />}
 			find="Search payments"
 			tabs={["All", "Paid", "Waiting", "Failed"]}
 			cls="a-pays"
 			heads={["Paid by", "Amount", "Date", "Paid with", "Status", ""]}
 			rows={rows}
-			empty={EMPTY}
+			empty={loading ? ["Loading…", ""] : EMPTY}
 			pageSize={SIZE}
 		/>
 	);
@@ -287,37 +285,29 @@ export function AdminPayments() {
 
 export function AdminGuides() {
 	const t = useTabQ();
-	const posts = useAdmin((s) => s.posts);
+	const { posts, loading } = useAdminGuides();
 	const rows: Row[] = posts
-		.filter(
-			(p) =>
-				(t.tab === "All" || p.status === t.tab) && hit(t.q, p.title, p.cat),
-		)
+		.filter((p) => (t.tab === "All" || p.status === t.tab) && hit(t.q, p.title, p.cat))
 		.map((p) => ({
-			key: String(p.id),
-			open: () => admin.open({ k: "post", post: { ...p } }),
+			key: p.id,
+			open: () => admin.open({ k: "post", post: p }),
 			a: p.title,
 			a2: p.when,
-			cells: [
-				plain("Category", p.cat),
-				plain("Written by", p.by),
-				status(p.status),
-			],
+			cells: [plain("Category", p.cat), plain("Written by", p.by), status(p.status)],
 			acts: [
+				...(p.status === "Published"
+					? [{ t: "See it on the website", go: () => window.open(`/guides/${p.slug}`, "_blank", "noopener") }]
+					: []),
 				{
 					t: "Delete",
 					bad: true,
 					go: () =>
 						admin.confirm({
 							t: "Delete this guide?",
-							d: p.title,
+							d: `${p.title}. ${p.status === "Published" ? "It goes off the website too. " : ""}This cannot be undone.`,
 							a: "Delete",
 							bad: true,
-							yes: () =>
-								admin.act(
-									{ posts: posts.filter((x) => x.id !== p.id) },
-									"Guide deleted",
-								),
+							yes: () => void admin.removeGuide(p),
 						}),
 				},
 			],
@@ -326,23 +316,13 @@ export function AdminGuides() {
 		<Table
 			{...t}
 			title="Guides"
-			cta={
-				<NewButton
-					text="New guide"
-					go={() =>
-						admin.open({
-							k: "post",
-							post: { id: 0, title: "", cat: "Buying", body: "" },
-						})
-					}
-				/>
-			}
+			cta={<NewButton text="New guide" go={() => admin.open({ k: "post", post: null })} />}
 			find="Search guides"
 			tabs={["All", "Published", "Draft"]}
 			cls="a-content"
 			heads={["Title", "Category", "Written by", "Status", ""]}
 			rows={rows}
-			empty={EMPTY}
+			empty={loading ? ["Loading…", ""] : EMPTY}
 			pageSize={SIZE}
 		/>
 	);
@@ -350,39 +330,60 @@ export function AdminGuides() {
 
 export function AdminStaff() {
 	const t = useTabQ();
-	const team = useAdmin((s) => s.team);
-	const me = useAdmin(
-		(s) => s.team.find((x) => x.role === s.staff) ?? s.team[0],
-	);
-	const roles = Object.keys(CAN) as StaffRole[];
+	const { team, can, loading } = useAdminStaff();
+	const meId = useStaff().id;
+	const roles = Object.keys(STAFF_KEY) as StaffRole[];
+	const ask = (m: StaffMember, role: StaffRole) =>
+		admin.confirm({
+			t: `Make ${m.name} ${role.toLowerCase()}?`,
+			d: `They can open: ${(can[role] ?? []).map((p) => PAGES[p as AdminView] ?? p).join(", ")}.`,
+			a: `Make ${role.toLowerCase()}`,
+			yes: () => void admin.setStaffRole(m, role),
+		});
 	const rows: Row[] = team
-		.filter(
-			(m) => (t.tab === "All" || m.role === t.tab) && hit(t.q, m.name, m.email),
-		)
+		.filter((m) => (t.tab === "All" || m.role === t.tab) && hit(t.q, m.name, m.email))
 		.map((m) => ({
-			key: m.email,
+			key: m.id || m.email,
 			av: ini(m.name),
 			a: m.name,
 			a2: m.email,
-			cells: [plain("Role", m.role), status(m.status)],
+			cells: [
+				plain("Role", m.role),
+				m.status === "Invited" ? { l: "Status", v: "Invited", tag: "k-tag line" } : status(m.twoStep ? "Active" : "Active, no app"),
+			],
 			acts:
-				m.name === me.name
+				m.id === meId
 					? []
 					: [
+							...(m.id
+								? roles
+										.filter((r) => r !== m.role)
+										.map((r) => ({ t: `Make ${r.toLowerCase()}`, go: () => ask(m, r) }))
+								: []),
+							...(m.twoStep
+								? [
+										{
+											t: "Reset two-step",
+											go: () =>
+												admin.confirm({
+													t: `Reset ${m.name}'s two-step sign-in?`,
+													d: "Do this when they lost their phone. They set up the app again at their next visit to Admin.",
+													a: "Reset",
+													yes: () => void admin.resetTwoStep(m),
+												}),
+										},
+									]
+								: []),
 							{
-								t: "Remove",
+								t: m.id ? "Remove" : "Cancel invite",
 								bad: true,
 								go: () =>
 									admin.confirm({
-										t: `Remove ${m.name}?`,
-										d: "They will no longer be able to open Admin.",
-										a: "Remove",
+										t: m.id ? `Remove ${m.name}?` : `Cancel the invite for ${m.email}?`,
+										d: m.id ? "They will no longer be able to open Admin." : "They will not get a role when they sign in.",
+										a: m.id ? "Remove" : "Cancel invite",
 										bad: true,
-										yes: () =>
-											admin.act(
-												{ team: team.filter((x) => x.email !== m.email) },
-												`${m.name} was removed from staff`,
-											),
+										yes: () => void admin.setStaffRole(m, null),
 									}),
 							},
 						],
@@ -398,7 +399,7 @@ export function AdminStaff() {
 				cls="a-staff"
 				heads={["Name", "Role", "Status", ""]}
 				rows={rows}
-				empty={EMPTY}
+				empty={loading ? ["Loading…", ""] : EMPTY}
 				pageSize={SIZE}
 			/>
 			<section className="kd-sec">
@@ -416,11 +417,11 @@ export function AdminStaff() {
 							</tr>
 						</thead>
 						<tbody>
-							{(Object.keys(PAGES) as (keyof typeof PAGES)[]).map((k) => (
+							{(Object.keys(PAGES) as AdminView[]).map((k) => (
 								<tr key={k}>
 									<th scope="row">{PAGES[k]}</th>
 									{roles.map((r) => (
-										<td key={r}>{CAN[r].includes(k) ? "Yes" : ""}</td>
+										<td key={r}>{can[r]?.includes(k) ? "Yes" : ""}</td>
 									))}
 								</tr>
 							))}

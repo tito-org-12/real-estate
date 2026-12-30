@@ -2,7 +2,7 @@
 import { CaretDown, MagnifyingGlass } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useFaq } from "@/data/hooks";
-import { HOW } from "@/data/sample/help";
+import { HOW } from "@/data/help";
 import { useParam } from "@/lib/link-state";
 
 export function Help() {

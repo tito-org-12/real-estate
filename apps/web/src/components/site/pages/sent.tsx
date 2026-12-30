@@ -11,7 +11,7 @@ export function Sent() {
 				<h1 className="k-h1">
 					{agent ? "We are checking your documents" : "Your home was sent"}
 				</h1>
-				{agent && <p className="k-p">Your reference is IM-AG-4471.</p>}
+				{agent && <p className="k-p">We will email you when we have checked them.</p>}
 				<div className="kd-card" style={{ textAlign: "left" }}>
 					<ol className="kd-steps">
 						<li className="ok">

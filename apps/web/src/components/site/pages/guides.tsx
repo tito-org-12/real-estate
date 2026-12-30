@@ -5,7 +5,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { photo } from "@/data/format";
 import { useGuide, useGuides } from "@/data/hooks";
-import { GUIDE_KINDS } from "@/data/sample/guides";
 import type { Guide } from "@/data/types";
 import { searchHref, useParam } from "@/lib/link-state";
 
@@ -29,8 +28,10 @@ function Posts({ list }: { list: Guide[] }) {
 	);
 }
 
-export function Guides() {
-	const all = useGuides().data ?? [];
+const GUIDE_KINDS = ["All", "Buying", "Renting", "Selling"] as const;
+
+export function Guides({ initial }: { initial?: Guide[] }) {
+	const all = useGuides(initial).data ?? [];
 	const [kind, setKind] = useParam("kind", "All");
 	return (
 		<div className="page">
@@ -65,8 +66,8 @@ const ACT: Record<Guide["to"], Route> = {
 	"list-your-home": "/list-your-home" as Route,
 };
 
-export function GuidePage({ slug }: { slug: string }) {
-	const { data: g, isPending } = useGuide(slug);
+export function GuidePage({ slug, initial }: { slug: string; initial?: Guide }) {
+	const { data: g, isPending } = useGuide(slug, initial);
 	const all = useGuides().data ?? [];
 	if (isPending) return <div className="page" />;
 	if (!g) notFound();

@@ -13,28 +13,25 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { LogoMark } from "@/components/im/logo";
+import { useAdminAgents, useAdminHomes, useAdminUsers, useStaff } from "@/data/admin-data";
 import { admin, useAdmin } from "@/data/admin-store";
-import type { StaffRole } from "@/data/admin-types";
-import { CAN, PAGES } from "@/data/sample/admin";
+import { PAGES } from "@/data/admin-pages";
 import { HREF, ICON, ini, useAdminNav, viewOf } from "./nav";
 import { AdminPanels } from "./panels";
 
-/* The design's "Preview staff role" bar switches the sample staff member. It is not part of the product:
-   it shows only in development, or when NEXT_PUBLIC_PREVIEW_ROLES=1. */
-const PREVIEW =
-	process.env.NODE_ENV !== "production" ||
-	process.env.NEXT_PUBLIC_PREVIEW_ROLES === "1";
+/* The staff role comes from the session: each staff member has one, so there is no role bar. */
 
 export function AdminShell({ children }: { children: ReactNode }) {
 	const path = usePathname();
 	const router = useRouter();
 	const view = viewOf(path);
 	const { staff, nav } = useAdminNav();
-	const me = useAdmin(
-		(s) => s.team.find((t) => t.role === s.staff) ?? s.team[0],
-	);
+	const staffMe = useStaff();
+	const me = { name: staffMe.name, role: staffMe.role ?? "" };
 	const [menu, setMenu] = useState(false);
-	useEffect(() => admin.restoreStaff(), []);
+	useEffect(() => {
+		if (staffMe.role) admin.setStaff(staffMe.role, staffMe.name);
+	}, [staffMe.role, staffMe.name]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new page closes the menu and any open panel
 	useEffect(() => {
 		admin.close();
@@ -43,33 +40,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
 	const allowed = nav.some((n) => n.v === view);
 	const curIndex = nav.findIndex((n) => n.v === view);
 	return (
-		<div
-			className="kd"
-			style={
-				PREVIEW ? undefined : ({ "--kd-prev": "0px" } as React.CSSProperties)
-			}
-		>
-			{PREVIEW && (
-				<div className="kd-prev">
-					<Link href="/dashboard">Dashboards</Link>
-					<span style={{ margin: "0 8px 0 16px", whiteSpace: "nowrap" }}>
-						Preview staff role
-					</span>
-					{(Object.keys(CAN) as StaffRole[]).map((k) => (
-						<button
-							key={k}
-							type="button"
-							aria-pressed={staff === k}
-							onClick={() => {
-								admin.setStaff(k);
-								router.push(HREF.home);
-							}}
-						>
-							{k}
-						</button>
-					))}
-				</div>
-			)}
+		<div className="kd" style={{ "--kd-prev": "0px" } as React.CSSProperties}>
 			<div className="kd-frame">
 				{menu && (
 					// biome-ignore lint/a11y/useKeyWithClickEvents: the dark layer closes the menu; keyboards use the links
@@ -185,9 +156,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
 function Find() {
 	const router = useRouter();
 	const { can } = useAdminNav();
-	const homes = useAdmin((s) => s.homes);
-	const agents = useAdmin((s) => s.agents);
-	const users = useAdmin((s) => s.users);
+	const { homes } = useAdminHomes(can.includes("listings"));
+	const { agents } = useAdminAgents(can.includes("agents"));
+	const { users } = useAdminUsers(can.includes("users"));
 	const [q, setQ] = useState("");
 	const [on, setOn] = useState(false);
 	const w = q.trim().toLowerCase();
@@ -217,7 +188,7 @@ function Find() {
 					t: a.name,
 					d: `Agent, ${a.agency}`,
 					icon: icon(ICON.agents),
-					go: () => admin.open({ k: "agent", name: a.name }),
+					go: () => admin.open({ k: "agent", id: a.userId }),
 				}))
 			: []),
 		...(can.includes("users")

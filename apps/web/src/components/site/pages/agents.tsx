@@ -13,8 +13,7 @@ import { useState } from "react";
 import { needSignIn } from "@/components/im/heart";
 import { HomeCard } from "@/components/im/home-card";
 import { initials } from "@/data/format";
-import { useAgent, useAgents } from "@/data/hooks";
-import { agentSlug } from "@/data/sample/agents";
+import { useAgent, useAgents, useOwnerRequest } from "@/data/hooks";
 import { store, useStore } from "@/data/store";
 import type { Agent } from "@/data/types";
 import { useParam } from "@/lib/link-state";
@@ -25,9 +24,7 @@ function useWrite() {
 	const user = useStore((s) => s.user);
 	return (a: Agent, back: string) => () => {
 		if (!user) return needSignIn((h) => router.push(h), back);
-		router.push(
-			`/messages?t=${encodeURIComponent(store.threadWith(a.name, a.agency))}` as Route,
-		);
+		router.push(`/messages?agent=${a.slug}` as Route);
 	};
 }
 
@@ -35,7 +32,7 @@ export function Agents() {
 	const router = useRouter();
 	const all = useAgents().data ?? [];
 	const write = useWrite();
-	const ownerSent = useStore((s) => s.ownerSent);
+	const ownerSent = !!useOwnerRequest().data;
 	const [q, setQ] = useParam("q");
 	const [spec, setSpec] = useParam("spec");
 	const [area, setArea] = useParam("area");
@@ -47,7 +44,7 @@ export function Agents() {
 				`${a.name} ${a.agency} ${a.areas} ${a.city}`
 					.toLowerCase()
 					.includes(w)) &&
-			(!spec || a.spec === spec) &&
+			(!spec || a.spec === spec || a.spec === "All kinds of homes") &&
 			(!area || a.city === area || a.city === "Nationwide"),
 	);
 	const clear = () => {
@@ -83,7 +80,9 @@ export function Agents() {
 						onChange={(e) => setSpec(e.target.value)}
 					>
 						<option value="">All kinds of homes</option>
-						{[...new Set(all.map((a) => a.spec))].map((v) => (
+						{[...new Set(all.map((a) => a.spec))]
+							.filter((v) => v !== "All kinds of homes")
+							.map((v) => (
 							<option key={v} value={v}>
 								{v}
 							</option>
@@ -99,6 +98,7 @@ export function Agents() {
 						<option>Kigali</option>
 						<option>Musanze</option>
 						<option>Rubavu</option>
+						{/* "Nationwide" agents show under every area */}
 					</select>
 				</div>
 				{all.length > 0 && !list.length && (
@@ -112,11 +112,11 @@ export function Agents() {
 				)}
 				<div className="w-agents">
 					{list.map((a) => {
-						const href = `/agents/${agentSlug(a.name)}` as Route;
+						const href = `/agents/${a.slug}` as Route;
 						return (
 							// biome-ignore lint/a11y/useKeyWithClickEvents: the name inside is the link for keyboards
 							<article
-								key={a.name}
+								key={a.slug}
 								className="k-panel"
 								onClick={() => router.push(href)}
 							>
@@ -132,7 +132,7 @@ export function Agents() {
 									</span>
 									<CaretRight className="ic" size={18} />
 								</Link>
-								<p className="t-text">{`${a.spec} in ${a.city === "Nationwide" ? "all of Rwanda" : a.areas}`}</p>
+								<p className="t-text">{`${a.spec} in ${a.city === "Nationwide" ? "all of Rwanda" : a.areas || a.city}`}</p>
 								<div>
 									<button
 										type="button"
@@ -178,7 +178,7 @@ export function AgentProfile({ slug }: { slug: string }) {
 	const rows: [string, string][] = [
 		["Works with", a.spec],
 		["Areas", a.areas],
-		["Experience", `${a.years} years`],
+		["Experience", a.years ? `${a.years} years` : "Not given"],
 		["Speaks", a.langs],
 	];
 	return (
@@ -198,7 +198,7 @@ export function AgentProfile({ slug }: { slug: string }) {
 						<p className="k-p">{a.agency}</p>
 						<div className="k-ok">
 							<SealCheck className="ic" size={16} weight="fill" />
-							ID and agency checked
+							ID checked by Imitungo Market
 						</div>
 					</div>
 					<div className="k-row">
@@ -210,7 +210,7 @@ export function AgentProfile({ slug }: { slug: string }) {
 							type="button"
 							className="k-btn sec"
 							onClick={() => {
-								if (shown) store.say(`On a phone, this calls ${a.name}.`);
+								if (shown) window.location.href = `tel:${a.phone.replace(/[^\d+]/g, "")}`;
 								setShown(true);
 							}}
 						>

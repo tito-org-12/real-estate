@@ -49,11 +49,10 @@ import {
 	sizeText,
 	TYPE_WORD,
 } from "@/data/format";
-import { agentOf } from "@/data/hooks";
-import { agentSlug } from "@/data/sample/agents";
-import { DAY0, HOURS, WEEKDAY, WHY } from "@/data/sample/help";
-import { HOMES } from "@/data/sample/homes";
+import { useBusy, useNearby, useSavedIds, useTalks, useVisits } from "@/data/hooks";
+import { HOURS, WHY } from "@/data/help";
 import { store, useStore } from "@/data/store";
+import { client, problem } from "@/utils/orpc";
 import type { Home, HomeType } from "@/data/types";
 import { searchHref, useParam } from "@/lib/link-state";
 import { SpotMap } from "./area-map";
@@ -64,55 +63,49 @@ const TYPE_ICON: Record<HomeType, Icon> = {
 	Commercial: Storefront,
 	Land: Mountains,
 };
-/* sample words for some homes; the others get a plain sentence */
-const DESC: Record<number, string> = {
-	1: "The house sits on the hillside above the valley. The living room, dining room and kitchen open onto one long covered terrace. The staff house, double garage and water tank are behind the main house.",
-	3: "A quiet house a short walk from the lake, with a covered porch and a garden that goes down to the road.",
-	11: "All the rooms open onto an inner garden, so the house stays cool in the day. There is space for three cars.",
-	13: "A bright furnished flat on the third floor. The balcony looks over the trees, and the building has its own guard.",
+const TZ = "Africa/Kigali";
+/** the date in Kigali, i days from today, as 2026-09-03 */
+const ymd = (i: number) =>
+	new Date(Date.now() + i * 864e5).toLocaleDateString("en-CA", { timeZone: TZ });
+/** a visit time: day i from today at this hour, Kigali time (UTC+2, no summer time) */
+const at = (i: number, hour: string) => new Date(`${ymd(i)}T${hour}:00+02:00`);
+const dayPart = (i: number, o: Intl.DateTimeFormatOptions) =>
+	at(i, "12:00").toLocaleDateString("en-GB", { timeZone: TZ, ...o });
+/** "Thu 3 Sep at 11:00" */
+export const visitText = (d: Date | string) => {
+	const t = new Date(d);
+	const day = t.toLocaleDateString("en-GB", { timeZone: TZ, weekday: "short", day: "numeric", month: "short" });
+	const hour = t.toLocaleTimeString("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+	return `${day.replace(",", "")} at ${hour}`;
 };
 
-const day = (i: number) => {
-	const t = new Date(DAY0);
-	t.setDate(t.getDate() + i);
-	return t;
-};
-const nice = (i: number) =>
-	`${WEEKDAY[day(i).getDay()]} ${day(i).getDate()} Sep`;
-
+/** what the home has, from what the owner told us */
 function has(p: Home): [Icon, string][] {
-	if (p.type === "Land")
-		return [
-			[RoadHorizon, "Road to the plot"],
-			[Lightning, "Power nearby"],
-			[Drop, "Water nearby"],
-		];
-	if (p.id === 1)
-		return [
-			[Tree, "Garden"],
-			[Drop, "Water tank"],
-			[Lightning, "Generator"],
-			[House, "Staff house"],
-			[Car, "Double garage"],
-			[WifiHigh, "Fibre internet"],
-			[ShieldCheck, "Guard, day and night"],
-		];
 	return [
-		[Drop, "Water tank"],
-		[Car, "Parking"],
-		[WifiHigh, "Fibre internet"],
 		...(p.garden ? [[Tree, "Garden"] as [Icon, string]] : []),
 		...(p.furnished ? [[Couch, "Furniture"] as [Icon, string]] : []),
+		...(p.checked ? [[ShieldCheck, "Land title checked"] as [Icon, string]] : []),
 	];
 }
 
 export function HomeDetail({ home: p }: { home: Home }) {
 	const router = useRouter();
-	const a = agentOf(p);
+	const a = p.contact;
 	const user = useStore((s) => s.user);
-	const saved = useStore((s) => s.saved.includes(p.id));
-	const visit = useStore((s) => s.visits[p.id] ?? "");
-	const [shown, setShown] = useState(false);
+	const saved = (useSavedIds().data ?? []).includes(p.id);
+	const myVisit = (useVisits().data ?? []).find(
+		(v) =>
+			v.homeId === p.id &&
+			v.role === "visitor" &&
+			(v.status === "requested" || v.status === "confirmed"),
+	);
+	const visit = myVisit ? visitText(myVisit.startsAt) : "";
+	const talk = (useTalks().data ?? []).find((t) => t.homeId === p.id);
+	const [phone, setPhone] = useState("");
+	// count one view; the server counts each visitor once in 30 minutes
+	useEffect(() => {
+		void client.homes.track({ id: p.id, kind: "view" }).catch(() => {});
+	}, [p.id]);
 	const [photoParam, setPhoto] = useParam("photo");
 	const [panel, setPanel] = useParam("open");
 	const all = p.photos;
@@ -122,10 +115,8 @@ export function HomeDetail({ home: p }: { home: Home }) {
 			? -1
 			: Math.max(0, Math.min(Number(photoParam) || 0, n - 1));
 	const isHome = p.beds > 0;
-	const ask = a.name.split(" ")[0];
-	const desc =
-		DESC[p.id] ??
-		`${isHome ? `${p.beds}-bedroom ${p.type === "Houses" ? "house" : "apartment"}` : p.type === "Land" ? "Plot of land" : "Commercial space"} in ${p.place}${p.furnished ? ", ready to move in with furniture" : ""}. ${p.deal === "Rent" ? `Ask ${ask} what the rent includes.` : `Ask ${ask} to see the papers and to book a visit.`}`;
+	const desc = p.description;
+	const things = has(p);
 	const facts: [Icon, string][] = [
 		...(isHome ? [[Bed, `${p.beds} bedrooms`] as [Icon, string]] : []),
 		...(p.baths
@@ -139,27 +130,39 @@ export function HomeDetail({ home: p }: { home: Home }) {
 		[Ruler, sizeText(p.m2)],
 		[TYPE_ICON[p.type], TYPE_WORD[p.type]],
 	];
-	const related = HOMES.filter((x) => x.id !== p.id && x.deal === p.deal)
-		.sort(
-			(x, y) =>
-				Number(y.type === p.type) - Number(x.type === p.type) ||
-				Math.abs(x.amount - p.amount) - Math.abs(y.amount - p.amount),
-		)
-		.slice(0, 4);
+	const related = useNearby(p.id).data ?? [];
 	const back = `/homes/${p.id}`;
 	const need = (fn: () => void) => () =>
 		user ? fn() : needSignIn((h) => router.push(h), back);
-	const write = need(() => {
-		const id = store.threadWith(a.name, a.agency, p.title);
-		router.push(`/messages?t=${encodeURIComponent(id)}` as Route);
-	});
+	const write = need(() =>
+		router.push(
+			(talk
+				? `/messages?t=${encodeURIComponent(talk.id)}`
+				: `/messages?home=${encodeURIComponent(p.id)}`) as Route,
+		),
+	);
 	const book = need(() => setPanel("visit"));
 	const unbook = () => {
-		const before = store.get().visits;
-		store.cancelVisit(p.id);
-		store.say(`Visit cancelled. We told ${a.name}.`, "Undo", () =>
-			store.restoreVisits(before),
-		);
+		if (myVisit) void store.cancelVisit(myVisit.id, `Visit cancelled. We told ${a.name}.`);
+	};
+	/** the phone number, asked from the server only when someone wants it (it is limited) */
+	const number = async () => {
+		if (phone) return phone;
+		try {
+			const c = await client.homes.contact({ id: p.id });
+			setPhone(c.phone);
+			return c.phone;
+		} catch (e) {
+			store.say(problem(e));
+			return "";
+		}
+	};
+	const whatsapp = async () => {
+		const n = await number();
+		if (!n) return;
+		void client.homes.track({ id: p.id, kind: "whatsapp" }).catch(() => {});
+		const text = `Hello, I saw ${p.title} on Imitungo Market: ${location.href}`;
+		window.open(`https://wa.me/${n.replace(/\D/g, "")}?text=${encodeURIComponent(text)}`, "_blank", "noopener");
 	};
 	const share = () => {
 		const done = () => store.say("Link copied.");
@@ -201,7 +204,7 @@ export function HomeDetail({ home: p }: { home: Home }) {
 							className={`k-btn quiet sm ${saved ? "saved" : ""}`}
 							aria-pressed={saved}
 							onClick={need(() =>
-								store.toggleSave(p.id, p.title, () => router.push("/saved")),
+								void store.toggleSave(p.id, p.title, () => router.push("/saved")),
 							)}
 						>
 							<Heart
@@ -265,22 +268,24 @@ export function HomeDetail({ home: p }: { home: Home }) {
 						</div>
 						<section>
 							<h2 className="k-h2">About this home</h2>
-							<p className="t-body w-read">{desc}</p>
+							{desc && <p className="t-body w-read">{desc}</p>}
 							<p className="k-small" style={{ marginTop: 12 }}>
-								{`Reference IM-${1000 + p.id}`}
+								{`Reference IM-${p.id.slice(0, 8).toUpperCase()}`}
 							</p>
 						</section>
-						<section>
-							<h2 className="k-h2">What it has</h2>
-							<ul className="w-has">
-								{has(p).map(([I, t]) => (
-									<li key={t}>
-										<I className="ic" size={22} />
-										{t}
-									</li>
-								))}
-							</ul>
-						</section>
+						{things.length > 0 && (
+							<section>
+								<h2 className="k-h2">What it has</h2>
+								<ul className="w-has">
+									{things.map(([I, t]) => (
+										<li key={t}>
+											<I className="ic" size={22} />
+											{t}
+										</li>
+									))}
+								</ul>
+							</section>
+						)}
 						<section>
 							<h2 className="k-h2">Approximate location</h2>
 							<div className="w-where-map">
@@ -290,19 +295,24 @@ export function HomeDetail({ home: p }: { home: Home }) {
 					</div>
 					<aside className="w-side">
 						<div className="w-price">
-							{rwf(p.amount)}
-							<small>{per(p)}</small>
+							{p.priceOnRequest ? "Price on request" : rwf(p.amount)}
+							{!p.priceOnRequest && <small>{per(p)}</small>}
 						</div>
-						<p className="k-small">
-							{p.deal === "Rent" && p.deposit
-								? `Deposit ${rwf(p.deposit)}. You pay ${rwf(p.amount + p.deposit)} to move in.`
-								: `${rwf(p.amount / p.m2)} for each m²`}
-						</p>
+						{!p.priceOnRequest && (
+							<p className="k-small">
+								{p.deal === "Rent" && p.deposit
+									? `Deposit ${rwf(p.deposit)}. You pay ${rwf(p.amount + p.deposit)} to move in.`
+									: p.m2
+										? `${rwf(p.amount / p.m2)} for each m²`
+										: ""}
+								{p.was ? ` Was ${rwf(p.was)}.` : ""}
+							</p>
+						)}
 						{visit ? (
 							<div className="k-note good">
 								<CalendarCheck className="ic" size={22} />
 								<div>
-									<b>Visit requested</b>
+									<b>{myVisit?.status === "confirmed" ? "Visit confirmed" : "Visit requested"}</b>
 									{visit}
 									<br />
 									<button type="button" className="k-link" onClick={book}>
@@ -323,37 +333,44 @@ export function HomeDetail({ home: p }: { home: Home }) {
 							<ChatCircleText className="ic" size={20} />
 							Send a message
 						</button>
-						<Link
-							className="w-who"
-							href={`/agents/${agentSlug(a.name)}` as Route}
-						>
-							<span className="k-av">{initials(a.name)}</span>
-							<span>
-								<b>{a.name}</b>
-								<small>{a.agency}</small>
-							</span>
-							<CaretRight className="ic" size={18} />
-						</Link>
+						{a.slug ? (
+							<Link className="w-who" href={`/agents/${a.slug}` as Route}>
+								<span className="k-av">{initials(a.name)}</span>
+								<span>
+									<b>{a.name}</b>
+									<small>{a.sub}</small>
+								</span>
+								<CaretRight className="ic" size={18} />
+							</Link>
+						) : (
+							<div className="w-who">
+								<span className="k-av">{initials(a.name)}</span>
+								<span>
+									<b>{a.name}</b>
+									<small>{a.sub}</small>
+								</span>
+							</div>
+						)}
 						<div className="w-two">
 							<button
 								type="button"
 								className="k-btn sec sm"
-								onClick={() => {
-									if (shown) store.say(`On a phone, this calls ${a.name}.`);
-									setShown(true);
+								onClick={async () => {
+									if (phone) {
+										void client.homes.track({ id: p.id, kind: "call" }).catch(() => {});
+										window.location.href = `tel:${phone}`;
+										return;
+									}
+									await number();
 								}}
 							>
 								<Phone className="ic" size={18} />
-								{shown ? a.phone : "Show number"}
+								{phone || "Show number"}
 							</button>
 							<button
 								type="button"
 								className="k-btn sec sm"
-								onClick={() =>
-									store.say(
-										`On the live website, this opens WhatsApp with a message about ${p.title}.`,
-									)
-								}
+								onClick={() => void whatsapp()}
 							>
 								<WhatsappLogo className="ic" size={18} />
 								WhatsApp
@@ -389,7 +406,7 @@ export function HomeDetail({ home: p }: { home: Home }) {
 			</div>
 			<div className="w-stick">
 				<div>
-					<b className="t-title">{rwf(p.amount)}</b>
+					<b className="t-title">{p.priceOnRequest ? "Price on request" : rwf(p.amount)}</b>
 					<div className="k-small">
 						{p.deal === "Rent" ? "a month" : sector(p)}
 					</div>
@@ -414,7 +431,7 @@ export function HomeDetail({ home: p }: { home: Home }) {
 				/>
 			)}
 			{panel === "visit" && <BookVisit home={p} close={() => setPanel("")} />}
-			{panel === "report" && <Report close={() => setPanel("")} />}
+			{panel === "report" && <Report homeId={p.id} close={() => setPanel("")} />}
 		</div>
 	);
 }
@@ -500,23 +517,29 @@ function Photos({
 
 function BookVisit({ home: p, close }: { home: Home; close: () => void }) {
 	const router = useRouter();
-	const a = agentOf(p);
+	const a = p.contact;
 	const [d, setD] = useState(-1);
 	const [hour, setHour] = useState("");
 	const [err, setErr] = useState("");
 	const [done, setDone] = useState("");
-	const send = () => {
+	const [busy, setBusy] = useState(false);
+	const taken = useBusy(p.id, true).data ?? [];
+	/** too soon (the server wants 30 minutes), or someone else's visit is confirmed then */
+	const off = (i: number, h: string) => {
+		const t = at(i, h).getTime();
+		return t < Date.now() + 30 * 60_000 || taken.includes(t);
+	};
+	const send = async () => {
 		if (d < 0) return setErr("Choose a day.");
 		if (!hour) return setErr("Choose an hour.");
-		const when = `${nice(d)} at ${hour}`;
-		const id = store.threadWith(a.name, a.agency, p.title);
-		store.bookVisit(
-			p.id,
-			when,
-			id,
-			`Hello, I would like to visit ${p.title} on ${when}.`,
-		);
-		setDone(when);
+		setBusy(true);
+		try {
+			const v = await store.requestVisit(p.id, at(d, hour));
+			setDone(visitText(v.startsAt));
+		} catch (e) {
+			setErr(problem(e));
+		}
+		setBusy(false);
 	};
 	return (
 		<Dialog
@@ -551,9 +574,9 @@ function BookVisit({ home: p, close }: { home: Home; close: () => void }) {
 										setErr("");
 									}}
 								>
-									{WEEKDAY[day(i).getDay()]}
-									<b>{day(i).getDate()}</b>
-									Sep
+									{dayPart(i, { weekday: "short" })}
+									<b>{dayPart(i, { day: "numeric" })}</b>
+									{dayPart(i, { month: "short" })}
 								</button>
 							))}
 						</div>
@@ -565,7 +588,7 @@ function BookVisit({ home: p, close }: { home: Home; close: () => void }) {
 								<button
 									key={t}
 									type="button"
-									disabled={d >= 0 && (i * 3 + d * 5 + p.id) % 7 < 2}
+									disabled={d >= 0 && off(d, t)}
 									aria-pressed={hour === t}
 									onClick={() => {
 										setHour(t);
@@ -582,7 +605,7 @@ function BookVisit({ home: p, close }: { home: Home; close: () => void }) {
 							{err}
 						</span>
 					)}
-					<button type="button" className="k-btn big" onClick={send}>
+					<button type="button" className="k-btn big" disabled={busy} onClick={() => void send()}>
 						Request this visit
 					</button>
 				</div>
@@ -603,13 +626,9 @@ function BookVisit({ home: p, close }: { home: Home; close: () => void }) {
 						<button
 							type="button"
 							className="k-btn"
-							onClick={() =>
-								router.push(
-									`/messages?t=${encodeURIComponent(store.threadWith(a.name, a.agency, p.title))}` as Route,
-								)
-							}
+							onClick={() => router.push("/dashboard/visits" as Route)}
 						>
-							See the message
+							See your visits
 						</button>
 						<button type="button" className="k-btn sec" onClick={close}>
 							Keep looking
@@ -621,10 +640,27 @@ function BookVisit({ home: p, close }: { home: Home; close: () => void }) {
 	);
 }
 
-function Report({ close }: { close: () => void }) {
+/* the reasons in the API's words, in the order of WHY */
+const WHY_KEY = ["different_home", "money_first", "gone", "wrong_details", "other"] as const;
+
+function Report({ homeId, close }: { homeId: string; close: () => void }) {
 	const [why, setWhy] = useState("");
 	const [text, setText] = useState("");
 	const [err, setErr] = useState("");
+	const [busy, setBusy] = useState(false);
+	const send = async () => {
+		const reason = WHY_KEY[WHY.indexOf(why)];
+		if (!reason) return setErr("Choose what is wrong.");
+		setBusy(true);
+		try {
+			await client.reports.home({ homeId, reason, details: text });
+			close();
+			store.say("Thank you. Our team will look at it.");
+		} catch (e) {
+			setErr(problem(e));
+			setBusy(false);
+		}
+	};
 	return (
 		<Dialog
 			title="What is wrong with this home?"
@@ -656,6 +692,7 @@ function Report({ close }: { close: () => void }) {
 						className="k-input"
 						rows={3}
 						value={text}
+						maxLength={1000}
 						onChange={(e) => setText(e.target.value)}
 					/>
 				</label>
@@ -664,17 +701,9 @@ function Report({ close }: { close: () => void }) {
 						{err}
 					</span>
 				)}
-				<p className="k-small">The agent does not see who sent the report.</p>
-				<button
-					type="button"
-					className="k-btn"
-					onClick={() => {
-						if (!why) return setErr("Choose what is wrong.");
-						close();
-						store.say("Thank you. Our team will look at it.");
-					}}
-				>
-					Send report
+				<p className="k-small">The owner or agent does not see who sent the report.</p>
+				<button type="button" className="k-btn" disabled={busy} onClick={send}>
+					{busy ? "Sending…" : "Send report"}
 				</button>
 			</div>
 		</Dialog>

@@ -1,6 +1,14 @@
 "use client";
+import type { Route } from "next";
 import Link from "next/link";
+import { useRef } from "react";
 import { dash } from "@/data/dash-store";
+import { when } from "@/data/from-api";
+import { useSearches } from "@/data/hooks";
+import { EVERY_WORD, type Every, searchWhat, siteFilters } from "@/data/searches";
+import { store } from "@/data/store";
+import { searchHref } from "@/lib/link-state";
+import { client, problem, queryClient } from "@/utils/orpc";
 import type { DashHome } from "@/data/dash-types";
 import { priceOf, useMine } from "../mine";
 import { DashCard } from "./overview";
@@ -101,7 +109,7 @@ export function SavedHomes() {
 											onClick={() =>
 												dash.open({
 													k: "book",
-													id: 0,
+													id: "",
 													home: l.id,
 													day: null,
 													time: "",
@@ -149,8 +157,32 @@ export function SavedHomes() {
 }
 
 export function SavedSearches() {
-	const m = useMine();
-	const list = m.s.searches;
+	const q = useSearches();
+	const list = q.data ?? [];
+	const busy = useRef(new Set<string>());
+	const change = async (id: string, every: Every) => {
+		if (busy.current.has(id)) return;
+		busy.current.add(id);
+		try {
+			await client.searches.update({ id, every });
+			store.say(every === "never" ? "We stop emailing this search." : `Emails: ${EVERY_WORD[every].toLowerCase()}.`);
+		} catch (e) {
+			store.say(problem(e));
+		}
+		busy.current.delete(id);
+		void queryClient.invalidateQueries({ queryKey: ["searches"] });
+	};
+	const remove = async (id: string) => {
+		dash.closeAsk();
+		try {
+			await client.searches.remove({ id });
+			store.say("Search deleted.");
+		} catch (e) {
+			store.say(problem(e));
+		}
+		void queryClient.invalidateQueries({ queryKey: ["searches"] });
+		void queryClient.invalidateQueries({ queryKey: ["search-matches"] });
+	};
 	return (
 		<div>
 			<div className="kd-head">
@@ -161,69 +193,81 @@ export function SavedSearches() {
 					New search
 				</Link>
 			</div>
-			{list.length ? (
+			{q.isPending ? (
+				<p className="k-p">Loading…</p>
+			) : q.isError ? (
+				<div className="k-empty">
+					<h3 className="k-h3">Your searches did not load</h3>
+					<p className="k-p">{problem(q.error)}</p>
+					<button type="button" className="k-btn" onClick={() => q.refetch()}>
+						Try again
+					</button>
+				</div>
+			) : list.length ? (
 				<div className="k-box">
-					{list.map((q) => (
-						<div
-							key={q.id}
-							style={{
-								display: "flex",
-								gap: "16px 32px",
-								flexWrap: "wrap",
-								alignItems: "center",
-								padding: "var(--pad)",
-								borderBottom: "1px solid var(--line)",
-							}}
-						>
-							<div style={{ flex: "1 1 260px", minWidth: 0 }}>
-								<h3 className="k-h3">{q.name}</h3>
-								<div className="k-small" style={{ marginTop: 4 }}>
-									{q.what}
-								</div>
-								<div className="k-small">{q.fresh}</div>
-							</div>
-							<label
-								className="k-small"
-								style={{ display: "flex", gap: 8, alignItems: "center" }}
+					{list.map((s) => {
+						const f = siteFilters(s.filters);
+						return (
+							<div
+								key={s.id}
+								style={{
+									display: "flex",
+									gap: "16px 32px",
+									flexWrap: "wrap",
+									alignItems: "center",
+									padding: "var(--pad)",
+									borderBottom: "1px solid var(--line)",
+								}}
 							>
-								Tell me
-								<select
-									className="k-input"
-									style={{
-										width: "auto",
-										minHeight: 40,
-										padding: "8px 36px 8px 16px",
-										fontSize: 14,
-									}}
-									value={q.every}
-									onChange={(e) =>
-										dash.set({
-											searches: list.map((x) =>
-												x.id === q.id ? { ...x, every: e.target.value } : x,
-											),
+								<div style={{ flex: "1 1 260px", minWidth: 0 }}>
+									<h3 className="k-h3">
+										<Link className="k-link" href={searchHref(f) as Route}>
+											{s.name}
+										</Link>
+									</h3>
+									<div className="k-small" style={{ marginTop: 4 }}>
+										{searchWhat(f)}
+									</div>
+									<div className="k-small">Saved {when(s.createdAt)}</div>
+								</div>
+								<label className="k-small" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+									Tell me
+									<select
+										className="k-input"
+										style={{
+											width: "auto",
+											minHeight: 40,
+											padding: "8px 36px 8px 16px",
+											fontSize: 14,
+										}}
+										value={s.every}
+										onChange={(e) => change(s.id, e.target.value as Every)}
+									>
+										{(Object.keys(EVERY_WORD) as Every[]).map((k) => (
+											<option key={k} value={k}>
+												{EVERY_WORD[k]}
+											</option>
+										))}
+									</select>
+								</label>
+								<button
+									type="button"
+									className="k-link"
+									onClick={() =>
+										dash.confirm({
+											t: `Delete ${s.name}?`,
+											d: "We stop telling you about new homes for it.",
+											a: "Delete",
+											bad: true,
+											yes: () => void remove(s.id),
 										})
 									}
 								>
-									<option>Straight away</option>
-									<option>Every day</option>
-									<option>Every week</option>
-									<option>Never</option>
-								</select>
-							</label>
-							<button
-								type="button"
-								className="k-link"
-								onClick={() =>
-									dash.act(
-										{ searches: list.filter((x) => x.id !== q.id) },
-										"Search deleted.",
-									)
-								}
-							>
-								Delete
-							</button>
-						</div>
-					))}
+									Delete
+								</button>
+							</div>
+						);
+					})}
 				</div>
 			) : (
 				<div className="k-empty">

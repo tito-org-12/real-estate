@@ -1,15 +1,22 @@
 "use client";
+import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Tip } from "@/components/im/tip";
+import { useMe } from "@/data/dash-data";
+import { SPEC_FROM } from "@/data/from-api";
+import { useSite } from "@/data/hooks";
 import { useParam } from "@/lib/link-state";
+import { uploadIdPhoto } from "@/lib/upload";
 import { useKept } from "@/lib/use-kept";
+import { client, problem, queryClient } from "@/utils/orpc";
 import { HowItWorks, Steps } from "./ask-an-agent";
+import { NeedUser } from "./need-user";
 
 const START = {
 	name: "",
 	phone: "",
-	email: "",
 	market: "Kigali",
 	nid: "",
 	agency: "",
@@ -24,13 +31,58 @@ const GRID: React.CSSProperties = {
 };
 
 export function BecomeAnAgent() {
+	return (
+		<NeedUser>
+			<Apply />
+		</NeedUser>
+	);
+}
+
+/* someone who already applied sees where it stands instead of the form */
+function Apply() {
+	const mine = useQuery({ queryKey: ["agent-mine"], queryFn: () => client.agents.mine() });
+	if (mine.isPending) return <div className="page" />;
+	const a = mine.data;
+	if (a && a.status !== "applied")
+		return (
+			<div className="page">
+				<div className="w" style={{ paddingTop: "var(--top)", maxWidth: 640 }}>
+					<h1 className="k-h1">
+						{a.status === "approved" ? "You are an agent on Imitungo Market" : "Your agent account is paused"}
+					</h1>
+					<p className="k-p" style={{ margin: "16px 0 24px" }}>
+						{a.status === "approved"
+							? "Your profile is on the agents page. Change it in your dashboard."
+							: a.reason || "Write to hello@imitungomarket.com to ask why."}
+					</p>
+					<div className="k-row">
+						{a.status === "approved" && (
+							<Link className="k-btn" href={`/agents/${a.slug}`}>
+								See my profile
+							</Link>
+						)}
+						<Link className="k-btn sec" href="/dashboard">
+							Open my dashboard
+						</Link>
+					</div>
+				</div>
+			</div>
+		);
+	return <ApplyForm again={!!a} />;
+}
+
+function ApplyForm({ again }: { again: boolean }) {
 	const router = useRouter();
+	// Admin settings "Ask agents for an ID"
+	const needId = useSite().needId;
+	const me = useMe().data;
 	const [g, setG, forget] = useKept<Form>("im-become-an-agent", START);
 	const [stepText, setStep] = useParam("step", "1");
 	const step = Math.max(0, Math.min(2, (Number(stepText) || 1) - 1));
-	const [e, setE] = useState<Partial<Record<keyof Form, string>>>({});
-	/* file names only; at integration the files upload with the application */
-	const [docs, setDocs] = useState<string[]>([]);
+	const [e, setE] = useState<Partial<Record<keyof Form | "doc", string>>>({});
+	const [doc, setDoc] = useState<File | null>(null);
+	const [sending, setSending] = useState(false);
+	const [fail, setFail] = useState("");
 	const set = (k: keyof Form, v: string) => {
 		setG((x) => ({ ...x, [k]: v }));
 		setE((x) => ({ ...x, [k]: "" }));
@@ -70,13 +122,11 @@ export function BecomeAnAgent() {
 			if (!g.name.trim()) x.name = "Enter your name.";
 			if (g.phone.replace(/\D/g, "").length < 9)
 				x.phone = "Enter a full phone number.";
-			if (!/^\S+@\S+\.\S+$/.test(g.email.trim()))
-				x.email = "Enter a valid email address.";
 		}
 		if (step === 1) {
-			if (g.nid.replace(/\D/g, "").length !== 16)
-				x.nid = "Enter all 16 digits.";
+			if (needId && g.nid.replace(/\D/g, "").length !== 16) x.nid = "Enter all 16 digits.";
 			if (!g.agency.trim()) x.agency = "Enter the agency name.";
+			if (needId && !doc && !again) x.doc = "Add a photo of your national ID.";
 		}
 		if (Object.keys(x).length) {
 			setE(x);
@@ -87,18 +137,42 @@ export function BecomeAnAgent() {
 			);
 		}
 		if (step < 2) return go(step + 1);
-		forget();
-		router.push("/sent?what=agent");
+		void send();
+	};
+	const send = async () => {
+		setSending(true);
+		setFail("");
+		try {
+			const idPhotoId = needId && doc ? await uploadIdPhoto(doc) : null;
+			await client.agents.apply({
+				name: g.name.trim(),
+				phone: g.phone.trim(),
+				market: g.market as "Kigali" | "Musanze" | "Rubavu" | "Nationwide",
+				agencyName: g.agency.trim(),
+				spec: SPEC_FROM[g.spec] ?? "all",
+				years: Number(g.years.replace(/\D/g, "")) || 0,
+				nationalId: needId ? g.nid : "",
+				idPhotoId,
+			});
+			forget();
+			void queryClient.invalidateQueries({ queryKey: ["agent-mine"] });
+			void queryClient.invalidateQueries({ queryKey: ["me"] });
+			router.push("/sent?what=agent");
+		} catch (x) {
+			setFail(x instanceof Error && !("status" in x) ? x.message : problem(x));
+		} finally {
+			setSending(false);
+		}
 	};
 	const rows: [string, string][] = [
 		["Name", g.name],
 		["Phone", g.phone],
-		["Email", g.email],
+		["Email", me?.email ?? ""],
 		["Works in", g.market],
-		["National ID", g.nid],
+		...(needId ? ([["National ID", g.nid]] as [string, string][]) : []),
 		["Agency", g.agency],
 		["Specialty", g.spec],
-		["Documents", docs.length ? String(docs.length) : "None added yet"],
+		["ID photo", doc ? doc.name : again ? "The one you sent before" : "None added yet"],
 	];
 	return (
 		<div className="page">
@@ -126,11 +200,10 @@ export function BecomeAnAgent() {
 									{err("phone")}
 								</div>
 								<div>
-									{input("email", "Email", "aline@example.com", {
-										type: "email",
-										autoComplete: "email",
-									})}
-									{err("email")}
+									<label>
+										<span className="k-label">Email, from your account</span>
+										<input className="k-input" value={me?.email ?? ""} readOnly disabled />
+									</label>
 								</div>
 								<div>
 									<label>
@@ -157,12 +230,14 @@ export function BecomeAnAgent() {
 								Your work
 							</h2>
 							<div style={GRID}>
-								<div>
-									{input("nid", "National ID number", "16 digits", {
-										inputMode: "numeric",
-									})}
-									{err("nid")}
-								</div>
+								{needId && (
+									<div>
+										{input("nid", "National ID number", "16 digits", {
+											inputMode: "numeric",
+										})}
+										{err("nid")}
+									</div>
+								)}
 								<div className="has-tip">
 									{input("agency", "Agency name", "Ridge & Co. Properties")}
 									<Tip text="Write Independent if you work alone." />
@@ -181,7 +256,7 @@ export function BecomeAnAgent() {
 											value={g.spec}
 											onChange={(x) => set("spec", x.target.value)}
 										>
-											{["Houses", "Apartments", "Commercial", "Land"].map(
+											{["Houses", "Apartments", "Commercial", "Land", "All kinds of homes"].map(
 												(v) => (
 													<option key={v}>{v}</option>
 												),
@@ -190,6 +265,8 @@ export function BecomeAnAgent() {
 									</label>
 								</div>
 							</div>
+							{needId && (
+							<>
 							<label
 								className="k-drop"
 								style={{
@@ -200,17 +277,16 @@ export function BecomeAnAgent() {
 									cursor: "pointer",
 								}}
 							>
-								<span className="k-link">Add your ID and agency letter</span>
+								<span className="k-link">
+									{doc ? "Choose another photo" : "Add a photo of your national ID"}
+								</span>
 								<input
 									type="file"
 									accept="image/*,.pdf"
-									multiple
 									className="k-file"
 									onChange={(x) => {
-										const names = [...(x.target.files ?? [])].map(
-											(f) => f.name,
-										);
-										setDocs((d) => [...d, ...names]);
+										setDoc(x.target.files?.[0] ?? null);
+										setE((v) => ({ ...v, doc: "" }));
 									}}
 								/>
 							</label>
@@ -218,8 +294,24 @@ export function BecomeAnAgent() {
 								className="t-small"
 								style={{ color: "var(--mute)", marginTop: 8 }}
 							>
-								{docs.join(", ")}
+								{doc
+									? doc.name
+									: again
+										? "We have the photo you sent before. Add a new one only if it changed."
+										: "Only Imitungo Market staff can open it. It never shows on the website."}
 							</div>
+							{e.doc && (
+								<span className="k-err" role="alert">
+									{e.doc}
+								</span>
+							)}
+							</>
+							)}
+						</div>
+					)}
+					{fail && (
+						<div className="kd-note bad" role="alert" style={{ margin: "24px 0" }}>
+							{fail}
 						</div>
 					)}
 					{step === 2 && (
@@ -245,8 +337,8 @@ export function BecomeAnAgent() {
 						>
 							Back
 						</button>
-						<button type="button" className="k-btn" onClick={next}>
-							{step === 2 ? "Send application" : "Continue"}
+						<button type="button" className="k-btn" disabled={sending} onClick={next}>
+							{sending ? "Sending..." : step === 2 ? (again ? "Send again" : "Send application") : "Continue"}
 						</button>
 					</div>
 				</div>

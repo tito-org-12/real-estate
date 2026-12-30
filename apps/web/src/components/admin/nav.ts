@@ -14,9 +14,18 @@ import {
 	Users,
 } from "@phosphor-icons/react";
 import type { Route } from "next";
+import {
+	useAdminAgents,
+	useAdminGuides,
+	useAdminHomes,
+	useAdminReports,
+	useAdminRequests,
+	useAdminSettings,
+	useStaff,
+} from "@/data/admin-data";
 import { useAdmin } from "@/data/admin-store";
 import type { AdminView } from "@/data/admin-types";
-import { CAN, PAGES } from "@/data/sample/admin";
+import { PAGES } from "@/data/admin-pages";
 
 export const HREF: Record<AdminView, Route> = {
 	home: "/admin",
@@ -76,18 +85,24 @@ export type Todo = { t: string; d: string; href: Route };
 /** the menu of this staff role, with counts, and the To do list */
 export function useAdminNav() {
 	const staff = useAdmin((s) => s.staff);
-	const homes = useAdmin((s) => s.homes);
-	const agents = useAdmin((s) => s.agents);
-	const reqs = useAdmin((s) => s.reqs);
-	const reports = useAdmin((s) => s.reports);
-	const posts = useAdmin((s) => s.posts);
-	const can = CAN[staff];
-	const toCheck = homes.filter((h) => h.status === "In review");
+	// the pages this role may open, from the server (packages/api/src/permissions.ts)
+	const can = useStaff().pages as AdminView[];
+	const { waiting } = useAdminHomes(can.includes("listings"));
+	const { agents } = useAdminAgents(can.includes("agents"));
+	const { reqs } = useAdminRequests(can.includes("owners"));
+	const { reports: open } = useAdminReports(false, can.includes("reports"));
+	const { posts } = useAdminGuides(can.includes("content"));
+	const toCheck = waiting;
 	const applied = agents.filter((a) => a.status === "Applied");
+	// waiting longer than the targets in Admin settings
+	const rules = useAdminSettings(can.length > 0).data;
+	const hours = (t: number) => (Date.now() - t) / 3600e3;
+	const lateHomes = rules ? toCheck.filter((h) => hours(h.waitingSince) > Number(rules.homeHours)).length : 0;
+	const lateAgents = rules ? applied.filter((a) => hours(a.appliedAt) > Number(rules.agentHours)).length : 0;
+	const late = (n: number) => (n ? `${n} waiting longer than the target. ` : "");
 	const noAgent = reqs.filter((r) =>
 		["No agent", "No reply"].includes(r.status),
 	);
-	const open = reports.filter((r) => r.state === "Open");
 	const drafts = posts.filter((p) => p.status === "Draft");
 	const counts: Partial<Record<AdminView, number>> = {
 		listings: toCheck.length,
@@ -110,9 +125,9 @@ export function useAdminNav() {
 		"listings",
 		toCheck.length,
 		`${pl(toCheck.length, "home", "homes")} to check`,
-		`Oldest first: ${toCheck
+		`${late(lateHomes)}Oldest first: ${toCheck
+			.slice(0, 5)
 			.map((h) => h.title)
-			.reverse()
 			.join(", ")}`,
 	);
 	add(
@@ -131,7 +146,7 @@ export function useAdminNav() {
 		"agents",
 		applied.length,
 		`${pl(applied.length, "agent", "agents")} waiting for approval`,
-		applied.map((a) => a.name).join(", "),
+		`${late(lateAgents)}${applied.map((a) => a.name).join(", ")}`,
 	);
 	add(
 		"content",

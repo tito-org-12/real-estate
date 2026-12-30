@@ -1,15 +1,17 @@
 "use client";
 import { CaretRight } from "@phosphor-icons/react";
 import Link from "next/link";
-import { useAdmin } from "@/data/admin-store";
-import { WEEKS } from "@/data/sample/admin";
+import { useAdminOverview } from "@/data/admin-data";
 import { useAdminNav } from "../nav";
 
 /* To do, what the team did, and (for admins) new homes each week */
 export function AdminOverview() {
 	const { staff, todo } = useAdminNav();
-	const log = useAdmin((s) => s.log);
+	const { data, log } = useAdminOverview();
+	const weeks = data?.weeks ?? [];
+	const WEEKS = weeks.map((w) => w.n);
 	const lastTwo = WEEKS.slice(-2);
+	const top = Math.max(1, ...WEEKS);
 	return (
 		<div>
 			<div className="kd-head">
@@ -50,7 +52,7 @@ export function AdminOverview() {
 					</ol>
 				</section>
 			</div>
-			{staff === "Admin" && (
+			{staff === "Admin" && weeks.length > 0 && (
 				<section className="kd-card kd-sec">
 					<h2 className="k-h2" style={{ marginBottom: 8 }}>
 						New homes each week
@@ -64,7 +66,7 @@ export function AdminOverview() {
 							// biome-ignore lint/suspicious/noArrayIndexKey: one bar for each week, in order
 							<div key={i}>
 								<span>{n}</span>
-								<i style={{ height: n * 60 || 2 }} />
+								<i style={{ height: Math.round((n / top) * 120) || 2 }} />
 							</div>
 						))}
 					</div>
@@ -76,7 +78,12 @@ export function AdminOverview() {
 							marginTop: 8,
 						}}
 					>
-						<span>15 June</span>
+						<span>
+							{new Date(`${weeks[0]?.week}T12:00:00+02:00`).toLocaleDateString("en-GB", {
+								day: "numeric",
+								month: "long",
+							})}
+						</span>
 						<span>This week</span>
 					</div>
 				</section>

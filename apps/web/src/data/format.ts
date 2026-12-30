@@ -30,7 +30,14 @@ export const initials = (name: string) =>
 		.slice(0, 2)
 		.join("");
 
-export const photo = (name: string) => `/photos/${name}.jpg`;
+/** a photo's address: a sample name ("lounge" or "local:lounge") is under /photos; anything else is a
+    Cloudinary upload, sent at most w wide in the browser's best format */
+export const photo = (name: string, w = 1600) => {
+	const local = name.startsWith("local:") ? name.slice(6) : name.includes("/") ? null : name;
+	if (local !== null) return `/photos/${local}.jpg`;
+	const cloud = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME;
+	return `https://res.cloudinary.com/${cloud}/image/upload/c_limit,w_${w},f_auto,q_auto/${name}`;
+};
 
 export const TYPE_WORD: Record<HomeType, string> = {
 	Houses: "House",
@@ -38,3 +45,7 @@ export const TYPE_WORD: Record<HomeType, string> = {
 	Commercial: "Commercial",
 	Land: "Land",
 };
+
+const WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+/** "three agents", "one agent" */
+export const agentsWord = (n: number) => `${WORDS[n] ?? n} ${n === 1 ? "agent" : "agents"}`;

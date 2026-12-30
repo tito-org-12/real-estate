@@ -10,6 +10,7 @@
 		"check": "biome check --write .",
 		"prepare": "husky",
 		"dev": "turbo dev",
+		"env:setup": "node scripts/setup-env.mjs",
 		"build": "turbo build",
 		"check-types": "turbo check-types",
 		"dev:native": "turbo -F native dev",
@@ -18,7 +19,9 @@
 		"db:push": "turbo -F @my-better-t-app/db db:push",
 		"db:studio": "turbo -F @my-better-t-app/db db:studio",
 		"db:generate": "turbo -F @my-better-t-app/db db:generate",
-		"db:migrate": "turbo -F @my-better-t-app/db db:migrate"
+		"db:migrate": "turbo -F @my-better-t-app/db db:migrate",
+		"db:seed": "pnpm -F server db:seed",
+		"make-admin": "pnpm -F server make-admin"
 	},
 	"dependencies": {
 		"dotenv": "catalog:",

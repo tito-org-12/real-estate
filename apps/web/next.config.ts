@@ -3,6 +3,18 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
 	typedRoutes: true,
 	reactCompiler: true,
+	/* home photos come from Cloudinary (src/data/format.ts photo()) */
+	images: {
+		remotePatterns: [{ protocol: "https", hostname: "res.cloudinary.com" }],
+	},
+	/* sign-in and the API answer on this website's own address, so the cookie belongs to it */
+	async rewrites() {
+		const server = (process.env.SERVER_URL || "http://localhost:3000").replace(/\/$/, "");
+		return [
+			{ source: "/api/auth/:path*", destination: `${server}/api/auth/:path*` },
+			{ source: "/rpc/:path*", destination: `${server}/rpc/:path*` },
+		];
+	},
 	/* old addresses from the Kigali Homes site keep working */
 	async redirects() {
 		return [

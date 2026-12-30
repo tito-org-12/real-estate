@@ -5,8 +5,8 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { district, photo, priceText, short } from "@/data/format";
-import { KIGALI } from "@/data/sample/homes";
-import { DISTRICTS, SECTORS } from "@/data/sample/map";
+import { KIGALI } from "@/data/places";
+import { DISTRICTS, SECTORS } from "@/data/map-names";
 import type { Home } from "@/data/types";
 
 /* A view is a centre (x, y) in map units and s, pixels for each unit. Pins show the area, not the house. */
@@ -137,12 +137,12 @@ function DrawnSearchMap({
 	small,
 }: {
 	homes: Home[];
-	hot: number;
+	hot: string;
 	small: boolean;
 }) {
 	const router = useRouter();
 	const [own, setOwn] = useState<View | null>(null);
-	const [pin, setPin] = useState(0);
+	const [pin, setPin] = useState("");
 	const [pulling, setPulling] = useState(false);
 	const pull = useRef<{ x: number; y: number; v: View } | null>(null);
 	// a new search shows its own homes again
@@ -151,7 +151,7 @@ function DrawnSearchMap({
 	if (seen !== key) {
 		setSeen(key);
 		setOwn(null);
-		setPin(0);
+		setPin("");
 	}
 	const v = own ?? fit(homes, small);
 	const m = layer(v);
@@ -269,7 +269,7 @@ function DrawnSearchMap({
 							aria-label="Close"
 							onClick={(e) => {
 								e.stopPropagation();
-								setPin(0);
+								setPin("");
 							}}
 						>
 							<X className="ic" size={20} />
@@ -319,7 +319,36 @@ const Live = {
 		ssr: false,
 		loading: () => <div className="m still" aria-hidden="true" />,
 	}),
+	Pin: dynamic(() => import("./live-map").then((m) => m.LivePinMap), {
+		ssr: false,
+		loading: () => <div className="m" aria-hidden="true" />,
+	}),
 };
+
+/** "Where is the home?" in List your home. Without the map (no WebGL, map service down) the home
+    takes the centre of its sector, and the form says so. */
+export function PinMap({
+	center,
+	value,
+	onChange,
+}: {
+	center: [number, number];
+	value: [number, number] | null;
+	onChange: (p: [number, number]) => void;
+}) {
+	const [failed, setFailed] = useState(false);
+	if (DRAWN || failed)
+		return (
+			<p className="p-note">
+				The map could not open here, so we will use the middle of the sector.
+			</p>
+		);
+	return (
+		<div style={{ position: "relative", height: 320, borderRadius: 12, overflow: "hidden" }}>
+			<Live.Pin center={center} value={value} onChange={onChange} onFail={() => setFailed(true)} />
+		</div>
+	);
+}
 
 /** set NEXT_PUBLIC_MAP=drawn to keep the drawn map (no map service) */
 const DRAWN = process.env.NEXT_PUBLIC_MAP === "drawn";
@@ -336,7 +365,7 @@ export function SearchMap({
 	open,
 }: {
 	homes: Home[];
-	hot: number;
+	hot: string;
 	small: boolean;
 	open: boolean;
 }) {

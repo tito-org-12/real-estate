@@ -1,19 +1,28 @@
 import type { Metadata } from "next";
+import { notFound, redirect } from "next/navigation";
 import { AdminShell } from "@/components/admin/shell";
+import { TwoStepGate } from "@/components/admin/two-step";
+import { getMe } from "@/lib/session";
 
 export const metadata: Metadata = {
 	title: { default: "Admin", template: "%s | Imitungo Market Admin" },
 	robots: { index: false, follow: false },
 };
 
-/* TODO(integration): check the session here and let in only staff (better-auth, src/lib/auth-client.ts);
-   send everyone else to /sign-in?next=/admin. The staff role must come from the server, and every
-   Admin action must be checked again on the server: hiding a page in the menu protects nothing.
-   While the backend is not wired Admin shows a sample staff member, so it must not go to production like this. */
-export default function AdminLayout({
+/* Only for staff. The role comes from the server, and every Admin call is checked again there
+   (packages/api/src/permissions.ts): hiding a page in the menu protects nothing by itself.
+   Someone who is not staff gets "not found", so the page does not say Admin exists. */
+export default async function AdminLayout({
 	children,
 }: {
 	children: React.ReactNode;
 }) {
-	return <AdminShell>{children}</AdminShell>;
+	const me = await getMe();
+	if (!me) redirect("/sign-in?next=/admin");
+	if (!me.adminPages.length) notFound();
+	return (
+		<TwoStepGate>
+			<AdminShell>{children}</AdminShell>
+		</TwoStepGate>
+	);
 }

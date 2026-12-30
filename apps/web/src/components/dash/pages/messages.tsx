@@ -1,9 +1,12 @@
 "use client";
 import { Calendar, PaperPlaneTilt } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
+import { ReportPerson } from "@/components/im/report-person";
 import { dash } from "@/data/dash-store";
 import { photo } from "@/data/format";
-import { IMG } from "@/data/sample/dashboard";
+import { useThread } from "@/data/hooks";
+import { store } from "@/data/store";
+import { problem, queryClient } from "@/utils/orpc";
 import { useParam } from "@/lib/link-state";
 import { useSmall } from "@/lib/use-screen";
 import { useMine } from "../mine";
@@ -15,12 +18,19 @@ export function DashMessages() {
 	const [t, setT] = useParam("t");
 	const [draft, setDraft] = useState("");
 	const box = useRef<HTMLDivElement>(null);
-	const picked = m.talks.find((x) => String(x.id) === t);
+	const [sending, setSending] = useState(false);
+	const picked = m.talks.find((x) => x.id === t);
 	const th = picked ?? (small ? undefined : m.talks[0]);
-	const sent = th ? `${th.id}|${th.msgs.length}` : "";
+	const thread = useThread(th?.id ?? "");
+	const msgs = thread.data ?? [];
+	const sent = th ? `${th.id}|${msgs.length}` : "";
+	// loading the thread marks it read on the server; once it has loaded, the badges follow
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when the thread loads, not on every list change
 	useEffect(() => {
-		if (th) dash.readTalk(th.id);
-	}, [th]);
+		if (!th?.unread || !thread.isSuccess) return;
+		void queryClient.invalidateQueries({ queryKey: ["talks-unread"] });
+		void queryClient.invalidateQueries({ queryKey: ["talks"] });
+	}, [th?.id, thread.isSuccess]);
 	useEffect(() => {
 		if (sent && box.current) box.current.scrollTop = box.current.scrollHeight;
 	}, [sent]);
@@ -36,11 +46,19 @@ export function DashMessages() {
 				</div>
 			</div>
 		);
-	const home = th ? m.s.listings.find((l) => l.title === th.about) : undefined;
-	const send = () => {
-		if (!th || !draft.trim()) return;
-		dash.send(th.id, draft);
-		setDraft("");
+	const home = th?.homeId ? m.home(th.homeId) : undefined;
+	const send = async () => {
+		const body = draft.trim();
+		if (!th || !body || sending) return;
+		setSending(true);
+		try {
+			await store.send(th.id, body);
+			setDraft("");
+		} catch (e) {
+			store.say(problem(e));
+		} finally {
+			setSending(false);
+		}
 	};
 	const quick = m.isBuyer
 		? ["Is it still available?", "Can I visit this week?", "Thank you"]
@@ -57,14 +75,13 @@ export function DashMessages() {
 			<div className={`kd-chat ${picked ? "conv" : ""}`}>
 				<div className="kd-list">
 					{m.talks.map((x) => {
-						const last = x.msgs[x.msgs.length - 1];
-						const un = x.unread === m.me.name;
+						const un = x.unread;
 						return (
 							<button
 								key={x.id}
 								type="button"
 								aria-current={th?.id === x.id ? "true" : undefined}
-								onClick={() => setT(String(x.id))}
+								onClick={() => setT(x.id)}
 							>
 								<span
 									style={{
@@ -90,7 +107,7 @@ export function DashMessages() {
 										color: un ? "var(--ink)" : "var(--mute)",
 									}}
 								>
-									{last ? last[1] : "New conversation"}
+									{x.preview || "New conversation"}
 								</span>
 							</button>
 						);
@@ -119,7 +136,7 @@ export function DashMessages() {
 								style={{
 									width: 56,
 									height: 42,
-									backgroundImage: `url('${photo(IMG[home?.id ?? 0] ?? "modern")}')`,
+									backgroundImage: home?.cover ? `url('${photo(home.cover, 200)}')` : undefined,
 									backgroundSize: "cover",
 									backgroundPosition: "center",
 								}}
@@ -128,6 +145,7 @@ export function DashMessages() {
 								<div className="t-title">{m.other(th)}</div>
 								<div className="k-small">{th.about}</div>
 							</div>
+							<ReportPerson conversationId={th.id} name={m.other(th)} />
 							{m.isBuyer && home?.status === "Live" && (
 								<button
 									type="button"
@@ -135,7 +153,7 @@ export function DashMessages() {
 									onClick={() =>
 										dash.open({
 											k: "book",
-											id: 0,
+											id: "",
 											home: home.id,
 											day: null,
 											time: "",
@@ -148,13 +166,9 @@ export function DashMessages() {
 							)}
 						</div>
 						<div className="kd-msgs" ref={box}>
-							{th.msgs.map(([who, text], i) => (
-								<div
-									// biome-ignore lint/suspicious/noArrayIndexKey: messages are only added at the end
-									key={i}
-									className={`kd-msg ${who === m.me.name ? "me" : ""}`}
-								>
-									{text}
+							{msgs.map((x) => (
+								<div key={x.id} className={`kd-msg ${x.mine ? "me" : ""}`}>
+									{x.body}
 								</div>
 							))}
 						</div>
@@ -174,7 +188,7 @@ export function DashMessages() {
 								onChange={(e) => setDraft(e.target.value)}
 								onKeyDown={(e) => e.key === "Enter" && send()}
 							/>
-							<button type="button" className="k-btn" onClick={send}>
+							<button type="button" className="k-btn" disabled={sending} onClick={send}>
 								<PaperPlaneTilt className="ic" size={20} />
 								Send
 							</button>

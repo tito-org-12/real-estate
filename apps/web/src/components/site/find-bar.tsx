@@ -4,7 +4,7 @@ import type { Route } from "next";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { rwf } from "@/data/format";
-import { MAX } from "@/data/sample/homes";
+import { MAX } from "@/data/places";
 import { type Deal, type HomeType, NO_FILTERS } from "@/data/types";
 import { searchHref } from "@/lib/link-state";
 import { useSmall } from "@/lib/use-screen";

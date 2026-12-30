@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { ClosedGate } from "@/components/im/closed";
 import { SiteFooter } from "@/components/site/site-footer";
 import { SiteHeader } from "@/components/site/site-header";
 
@@ -13,7 +14,9 @@ export default function SiteLayout({
 			<Suspense>
 				<SiteHeader />
 			</Suspense>
-			<main>{children}</main>
+			<main>
+				<ClosedGate>{children}</ClosedGate>
+			</main>
 			<SiteFooter />
 		</div>
 	);

@@ -1,7 +1,11 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { ownerRows } from "@/components/site/pages/ask-an-agent";
 import { dash } from "@/data/dash-store";
+import { useSite } from "@/data/hooks";
+import { store } from "@/data/store";
 import { useParam } from "@/lib/link-state";
 import {
 	dayName,
@@ -22,6 +26,7 @@ export function Requests() {
 /* the owner's side: who answered, and choosing one agent */
 function AgentRequests() {
 	const m = useMine();
+	const site = useSite();
 	const router = useRouter();
 	const r = m.ask;
 	if (!r)
@@ -37,22 +42,21 @@ function AgentRequests() {
 				</div>
 			</div>
 		);
-	const waiting = r.agents.some((a) => a.status === "Waiting");
+	const waiting = r.answers.some((a) => a.status === "Waiting");
 	const title = m.chosen
 		? `${m.chosen.name} is your agent`
 		: m.askOk.length
 			? `${plural(m.askOk.length, "agent is", "agents are")} ready to help`
 			: waiting
 				? "Waiting for agents to reply"
-				: "No agent could take this request";
+				: "No agent could take this request yet";
 	const sub = m.chosen
 		? "Next, agree a time to visit your home."
 		: m.askOk.length
 			? "Message them, then choose one."
 			: waiting
-				? "They have 24 hours to answer."
-				: "We are looking for another agent near you.";
-	const about = r.home.split(",")[0];
+				? `They have ${site.replyHours} hours to answer.`
+				: "Our team is asking other agents near you.";
 	return (
 		<div>
 			<div className="kd-head">
@@ -65,11 +69,11 @@ function AgentRequests() {
 				<section>
 					<h2 className="k-h2 kd-sech">Your agents</h2>
 					<div className="k-box">
-						{r.agents.map((a) => {
+						{r.answers.map((a) => {
 							const ok = a.status === "Accepted" || a.status === "Your agent";
 							return (
 								<div
-									key={a.name}
+									key={a.id}
 									style={{
 										padding: "var(--pad)",
 										borderBottom: "1px solid var(--line)",
@@ -85,26 +89,26 @@ function AgentRequests() {
 									</div>
 									{ok && (
 										<div className="k-row" style={{ marginTop: 16 }}>
-											{!m.chosen && (
+											{!m.chosen && r.open && (
 												<button
 													type="button"
 													className="k-btn sec sm"
-													onClick={() => dash.chooseAgent(r.ref, a.name)}
+													onClick={() => void store.chooseAgent(r.id, a.id, a.name)}
 												>
 													Choose this agent
 												</button>
 											)}
-											<button
-												type="button"
-												className="k-btn sec sm"
-												onClick={() =>
-													router.push(
-														`${HREF.messages}?t=${dash.talk(a.name, about)}` as typeof HREF.messages,
-													)
-												}
-											>
-												Message
-											</button>
+											{a.conversationId && (
+												<button
+													type="button"
+													className="k-btn sec sm"
+													onClick={() =>
+														router.push(`${HREF.messages}?t=${a.conversationId}` as typeof HREF.messages)
+													}
+												>
+													Message
+												</button>
+											)}
 										</div>
 									)}
 								</div>
@@ -115,53 +119,70 @@ function AgentRequests() {
 				<section>
 					<h2 className="k-h2 kd-sech">What you sent</h2>
 					<div className="k-box">
-						{[
-							["Request", r.ref],
-							["Home", r.home],
-							["Details", specs(r)],
-							[
-								r.deal === "Rent" ? "Expected rent" : "Expected price",
-								priceOf({ ...r, price: r.amount }),
-							],
-							["Contact", r.contact],
-							["Your note", r.note],
-						].map(([k, v]) => (
+						<div className="kd-kv">
+							<span>Request</span>
+							<span>{r.ref}</span>
+						</div>
+						{ownerRows(r).map(([k, v]) => (
 							<div className="kd-kv" key={k}>
 								<span>{k}</span>
 								<span>{v}</span>
 							</div>
 						))}
 					</div>
-					<button
-						type="button"
-						className="k-link"
-						style={{ marginTop: 16 }}
-						onClick={() =>
-							dash.confirm({
-								t: "Cancel this request?",
-								d: "We will tell the agents you no longer need them.",
-								a: "Cancel request",
-								bad: true,
-								yes: () =>
-									dash.act(
-										{ requests: m.s.requests.filter((x) => x.ref !== r.ref) },
-										"Request cancelled.",
-									),
-							})
-						}
-					>
-						Cancel request
-					</button>
+					{r.open && (
+						<button
+							type="button"
+							className="k-link"
+							style={{ marginTop: 16 }}
+							onClick={() =>
+								dash.confirm({
+									t: "Cancel this request?",
+									d: "The agents see that you no longer need them.",
+									a: "Cancel request",
+									bad: true,
+									yes: async () => {
+										dash.closeAsk();
+										if (await store.cancelOwnerRequest(r.id)) store.say("Request cancelled.");
+									},
+								})
+							}
+						>
+							Cancel request
+						</button>
+					)}
 				</section>
 			</div>
 		</div>
 	);
 }
 
+const TYPE_WORD: Record<string, string> = {
+	house: "House",
+	apartment: "Apartment",
+	land: "Land",
+	commercial: "Commercial",
+};
+const ASK_WORD: Record<string, string> = {
+	waiting: "",
+	no_reply: "Late",
+	accepted: "Accepted",
+	declined: "Declined",
+	chosen: "Chosen by owner",
+	not_chosen: "Not chosen",
+};
+
 /* the agent's side: requests from owners, accept or decline */
 function OwnerRequests() {
 	const m = useMine();
 	const router = useRouter();
+	const [busy, setBusy] = useState("");
+	const answer = async (id: string, accept: boolean) => {
+		setBusy(id);
+		const c = await dash.answerRequest(id, accept);
+		setBusy("");
+		if (c) router.push(`${HREF.messages}?t=${c}` as typeof HREF.messages);
+	};
 	return (
 		<div>
 			<div className="kd-head">
@@ -170,55 +191,68 @@ function OwnerRequests() {
 					<p className="k-p">You see the phone number after you accept.</p>
 				</div>
 			</div>
+			{!m.inbox.length && (
+				<div className="k-empty">
+					<h3 className="k-h3">No requests yet</h3>
+					<p className="k-p">Owners near you who want an agent can ask you from Ask an agent.</p>
+				</div>
+			)}
 			<div className="kd-reqs">
-				{m.inbox.map(({ r, a }) => {
-					const ok = a.status === "Accepted" || a.status === "Your agent";
-					const fresh = a.status === "Waiting";
-					const status = fresh
-						? ""
-						: a.status === "Your agent"
-							? "Chosen by owner"
-							: a.status;
+				{m.inbox.map((r) => {
+					const ok = r.mine === "accepted" || r.mine === "chosen";
+					const fresh = r.status === "open" && (r.mine === "waiting" || r.mine === "no_reply");
+					const status = r.status === "cancelled" ? "Cancelled" : (ASK_WORD[r.mine] ?? "");
+					const left = Math.round((new Date(r.replyBy).getTime() - Date.now()) / 3600e3);
+					const specs = [
+						TYPE_WORD[r.type],
+						r.beds && (r.type === "house" || r.type === "apartment") ? `${r.beds} bedrooms` : "",
+						r.size ? `${r.size} m²` : "",
+					]
+						.filter(Boolean)
+						.join(", ");
+					const contact =
+						r.contactBy === "email" ? r.contactEmail : `${r.contactPhone}, ${r.contactBy === "call" ? "call" : "WhatsApp"}`;
 					return (
-						<article key={r.ref} className="kd-req">
-							<div
-								className="k-row"
-								style={{ justifyContent: "space-between" }}
-							>
-								<span className="k-small">{fresh ? r.left : ""}</span>
+						<article key={r.id} className="kd-req">
+							<div className="k-row" style={{ justifyContent: "space-between" }}>
+								<span className="k-small">
+									{fresh ? (left > 0 ? `${left} hours left to answer` : "The time to answer has passed") : r.ref}
+								</span>
 								<span className={tagOf(status)}>{status}</span>
 							</div>
 							<div>
-								<h3 className="k-h3">{r.home}</h3>
+								<h3 className="k-h3">
+									{r.sector}, {r.district}
+								</h3>
 								<div className="k-small" style={{ marginTop: 4 }}>
-									For {r.deal.toLowerCase()}, {specs(r)}
+									For {r.deal === "rent" ? "rent" : "sale"}, {specs}
+									{r.livesAbroad ? ", the owner lives abroad" : ""}
 								</div>
 							</div>
 							<div className="kd-price">
-								{priceOf({ ...r, price: r.amount })}
+								{r.price ? priceOf({ price: r.price, deal: r.deal === "rent" ? "Rent" : "Sale" }) : "Price not decided"}
 							</div>
-							<p className="k-p">{r.note}</p>
+							{r.note && <p className="k-p">{r.note}</p>}
 							<div>
-								<div className="t-strong">{r.owner}</div>
-								{ok && <div className="k-small">{r.contact}</div>}
+								<div className="t-strong">{r.contactName}</div>
+								{ok && <div className="k-small">{contact}</div>}
+								{ok && r.upi && <div className="k-small">Parcel number {r.upi}</div>}
 							</div>
 							{fresh && (
 								<div className="k-row">
 									<button
 										type="button"
 										className="k-btn sec sm"
-										onClick={() =>
-											dash.replyRequest(r.ref, m.me.name, "Accepted")
-										}
+										disabled={busy === r.id}
+										onClick={() => void answer(r.id, true)}
 									>
 										Accept
 									</button>
 									<button
 										type="button"
 										className="k-btn quiet sm"
-										onClick={() =>
-											dash.replyRequest(r.ref, m.me.name, "Declined")
-										}
+										disabled={busy === r.id}
+										onClick={() => void answer(r.id, false)}
 									>
 										Decline
 									</button>
@@ -226,39 +260,20 @@ function OwnerRequests() {
 							)}
 							{ok && (
 								<div className="k-row">
-									<button
-										type="button"
-										className="k-btn sec sm"
-										onClick={() =>
-											dash.open({
-												k: "edit",
-												home: {
-													id: 0,
-													title: r.home.split(",")[0],
-													deal: r.deal,
-													type: r.type,
-													district: r.district,
-													sector: r.sector,
-													beds: r.beds,
-													size: r.size,
-													price: r.amount,
-												},
-											})
-										}
-									>
+									<Link className="k-btn sec sm" href="/list-your-home">
 										Add this home
-									</button>
-									<button
-										type="button"
-										className="k-btn sec sm"
-										onClick={() =>
-											router.push(
-												`${HREF.messages}?t=${dash.talk(r.owner, r.home.split(",")[0])}` as typeof HREF.messages,
-											)
-										}
-									>
-										Message
-									</button>
+									</Link>
+									{r.conversationId && (
+										<button
+											type="button"
+											className="k-btn sec sm"
+											onClick={() =>
+												router.push(`${HREF.messages}?t=${r.conversationId}` as typeof HREF.messages)
+											}
+										>
+											Message
+										</button>
+									)}
 								</div>
 							)}
 						</article>

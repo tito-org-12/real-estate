@@ -15,9 +15,12 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { LogoMark } from "@/components/im/logo";
+import { useSavedIds, useUnread, useOwnerRequest } from "@/data/hooks";
 import { store, useStore } from "@/data/store";
+import { authClient } from "@/lib/auth-client";
 import { readFilters } from "@/lib/link-state";
 import { useScrolled, useSmall } from "@/lib/use-screen";
+import { queryClient } from "@/utils/orpc";
 import { KINDS, kindHref } from "./nav";
 
 const cur = (on: boolean) => (on ? ("page" as const) : undefined);
@@ -29,9 +32,9 @@ export function SiteHeader() {
 	const small = useSmall();
 	const down = useScrolled();
 	const user = useStore((s) => s.user);
-	const saved = useStore((s) => s.saved.length);
-	const unread = useStore((s) => s.unread.length);
-	const ownerSent = useStore((s) => s.ownerSent);
+	const saved = (useSavedIds().data ?? []).length;
+	const unread = useUnread().data ?? 0;
+	const ownerSent = !!useOwnerRequest().data;
 	const [open, setOpen] = useState(false);
 	const [menu, setMenu] = useState(false);
 
@@ -68,8 +71,9 @@ export function SiteHeader() {
 		router.push(`/sign-in?next=${encodeURIComponent(href)}` as Route);
 	};
 	const signOut = () => {
-		// TODO(integration): authClient.signOut()
+		void authClient.signOut();
 		store.signOut();
+		queryClient.clear();
 		setMenu(false);
 		setOpen(false);
 		router.push("/");

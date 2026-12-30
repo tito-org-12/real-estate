@@ -15,8 +15,9 @@ import { needSignIn } from "@/components/im/heart";
 import { HomeCard } from "@/components/im/home-card";
 import { SidePanel } from "@/components/im/side-panel";
 import { short, TYPE_WORD } from "@/data/format";
-import { useHomes } from "@/data/hooks";
-import { MAX } from "@/data/sample/homes";
+import { useHomes, useSearches } from "@/data/hooks";
+import { searchKey, siteFilters } from "@/data/searches";
+import { MAX } from "@/data/places";
 import { store, useStore } from "@/data/store";
 import { type Filters, NO_FILTERS } from "@/data/types";
 import { searchHref, useFilters } from "@/lib/link-state";
@@ -105,16 +106,19 @@ export function SearchPage() {
 	const small = useSmall();
 	const [f, setF] = useFilters();
 	const view = q.get("view") === "map";
-	const { data } = useHomes(f);
-	const homes = data?.homes ?? [];
+	const found = useHomes(f);
+	const data = found.data?.pages[0];
+	const homes = found.data?.pages.flatMap((pg) => pg.homes) ?? [];
 	const n = data?.total ?? 0;
 	const [pop, setPop] = useState("");
 	const [panel, setPanel] = useState(false);
-	const [hot, setHot] = useState(0);
+	const [hot, setHot] = useState("");
 	const [sug, setSug] = useState(false);
 	const user = useStore((s) => s.user);
 	const key = searchHref(f);
-	const saved = useStore((s) => s.searches.includes(key));
+	const mine = useSearches().data;
+	const savedId = mine?.find((x) => searchKey(siteFilters(x.filters)) === searchKey(f))?.id;
+	const saved = !!savedId;
 
 	const [text, setText, textNow] = useDraft(f.text, (v) => setF({ text: v }));
 	const sg = useSuggest(f.deal, text);
@@ -135,7 +139,7 @@ export function SearchPage() {
 	const setDeal = (deal: Filters["deal"]) =>
 		setF({ deal, min: "", max: "", furnished: false });
 	const saveSearch = () =>
-		user ? store.toggleSearch(key) : needSignIn((h) => router.push(h), key);
+		user ? void store.toggleSearch(f, savedId) : needSignIn((h) => router.push(h), key);
 	const saveLabel = saved ? "Search saved" : "Save search";
 	const flip = () => {
 		window.scrollTo(0, 0);
@@ -474,10 +478,22 @@ export function SearchPage() {
 								priority={i < 2}
 								hot={hot === p.id}
 								onEnter={small ? undefined : () => setHot(p.id)}
-								onLeave={() => setHot(0)}
+								onLeave={() => setHot("")}
 							/>
 						))}
 					</div>
+					{found.hasNextPage && (
+						<div className="k-row" style={{ justifyContent: "center", marginTop: 24 }}>
+							<button
+								type="button"
+								className="k-btn sec"
+								disabled={found.isFetchingNextPage}
+								onClick={() => void found.fetchNextPage()}
+							>
+								{found.isFetchingNextPage ? "Loading…" : `Show more (${homes.length} of ${n})`}
+							</button>
+						</div>
+					)}
 				</section>
 				<aside className="w-mapside">
 					<SearchMap homes={homes} hot={hot} small={small} open={view} />
